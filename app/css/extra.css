@@ -1010,9 +1010,9 @@
 .home-date { font-size: 16px; color: var(--text); font-weight: 500; }
 .home-cd-brief { color: var(--text-2); font-weight: 400; }
 
-/* 四大快捷记录：大按钮（定稿为下方「灰底 + 淡彩图标」版，彩色配方段已删；
+/* 五大快捷记录：大按钮（定稿为下方「灰底 + 淡彩图标」版，彩色配方段已删；
    --hq 由 views-home.js 内联传入，仅用于图标淡彩着色） */
-.home-quick-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin-bottom: 14px; }
+.home-quick-grid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; margin-bottom: 14px; }
 
 /* 打卡区 */
 .home-check-row { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 14px; }
@@ -1186,7 +1186,7 @@
 /* .home-feed-row:hover 死规则已删（JS 死段另行清理，模板无该类引用） */
 
 @media (max-width: 820px) {
-  .home-quick-grid { grid-template-columns: repeat(2, 1fr); }
+  .home-quick-grid { grid-template-columns: repeat(3, 1fr); }
   .home-two { grid-template-columns: 1fr; }
 }
 

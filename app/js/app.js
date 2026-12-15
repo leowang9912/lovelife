@@ -5,7 +5,7 @@ window.App = (function () {
 
   /* 前端资源版本：与 version.json 的程序版本分开校验。
      两者不一致 = 更新只换了一半（如 exe 新但 app/ 旧），设置页会提示手动覆盖。 */
-  const FRONTEND_VERSION = "1.2.6";
+  const FRONTEND_VERSION = "1.2.7";
 
   let current = 'home'; // 默认首屏=我的主页（v1.1.2）
   let booted = false;
@@ -69,6 +69,7 @@ window.App = (function () {
     if (window.HomeView && window.HomeView.resetState) window.HomeView.resetState();
     if (window.TimelineView && window.TimelineView.resetState) window.TimelineView.resetState();
     if (window.TicketsView && window.TicketsView.resetState) window.TicketsView.resetState();
+    if (window.SettingsView && window.SettingsView.resetState) window.SettingsView.resetState();
   }
   S.onAccountChange(resetModuleStates);
 

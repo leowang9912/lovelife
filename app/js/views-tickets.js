@@ -62,6 +62,7 @@ window.TicketsView = (function () {
       ['name', '影片', '', 1, 'full'],
       ['location', '影院', '', 1], ['cinema', '影厅', '如：3号厅', 1],
       ['date', '场次日期', '', 1], ['time', '场次时间', '', 1],
+      ['endTime', '散场时间（选填）', '', 0], // v1.2.7：填了按实际散场建时间块，不填回退 +2h
       ['seat', '座位', '', 0], ['ticketNo', '票号', '', 0],
       ['note', '备注', '', 0, 'full']
     ],
@@ -267,7 +268,10 @@ window.TicketsView = (function () {
   function render(main) {
     const db = S.getDB();
     const items = ((db.tickets || {}).items || []).slice().sort(function (a, b) {
-      return (b.date || '') < (a.date || '') ? -1 : 1; // 使用日期倒序
+      // 使用日期倒序 → 同日时间倒序（晚的在前，与钱包流水口径一致）→ 录入时间兜底（稳定）
+      const da = (a.date || '') + ' ' + (a.time || ''), db2 = (b.date || '') + ' ' + (b.time || '');
+      if (da !== db2) return da < db2 ? 1 : -1;
+      return (b.createdAt || 0) - (a.createdAt || 0);
     });
     main.innerHTML =
       '<div class="page-head"><h2>我的票据</h2><div class="page-actions">' +
@@ -363,12 +367,12 @@ window.TicketsView = (function () {
   }
 
   /* ---------- 编辑（基础 + 类型专属 + 图片） ---------- */
-  function openEditor(t) {
+  function openEditor(t, preset) {
     const isNew = !t;
     t = t || {
-      id: U.uid(), type: 'train', name: '', date: U.todayStr(), arriveDate: '', time: '09:00', endTime: '',
+      id: U.uid(), type: (preset && preset.type) || 'train', name: '', date: U.todayStr(), arriveDate: '', time: '09:00', endTime: '',
       location: '', seat: '', price: 0, ticketNo: '', note: '',
-      reimb: 'none', images: [], buyDate: U.todayStr(), ext: {}
+      reimb: 'none', images: [], buyDate: (preset && preset.buyDate) || U.todayStr(), ext: {}
     };
     const typeOpts = types().map(function (x) {
       return '<option value="' + esc(x.id) + '"' + (t.type === x.id ? ' selected' : '') + '>' + esc(x.name) + '</option>';
@@ -473,74 +477,82 @@ window.TicketsView = (function () {
           }
         });
         w.querySelector('[data-x=c]').addEventListener('click', close);
-        const againBtn = w.querySelector('[data-x=again]');
-        if (againBtn) againBtn.addEventListener('click', function () {
-          const doSave = function () {
-            return new Promise(function (resolve) {
-              const orig = w.querySelector('[data-x=s]');
-              orig.click();
-              // 保存是异步的：轮询 db 出现新票即完成（简化：延时后重开）
-              setTimeout(resolve, 450);
-            });
-          };
-          doSave().then(function () {
-            const items = (S.tickets().items || []);
-            const last = items[items.length - 1];
-            close();
-            openEditor({ type: w.querySelector('#tk-type') ? w.querySelector('#tk-type').value : 'train', buyDate: last ? last.buyDate : U.todayStr() });
-          });
-        });
         const sBtn = w.querySelector('[data-x=s]');
-        sBtn.addEventListener('click', async function () {
-          if (sBtn.disabled) return; // 防连点重复建账单/行程
+        // 统一保存入口（保存/保存并再录共用）：返回 Promise<rec|null>。
+        // null=校验/保存未过（已 toast）——弹窗保留已填输入，绝不静默关窗丢数据（铁律）
+        async function doSaveRec() {
+          if (sBtn.disabled) return null; // 防连点重复建账单/行程
           UI.loadingBtn(sBtn, true);
-          const priceRaw = w.querySelector('#tk-price').value.trim();
-          if (priceRaw === '' || isNaN(Number(priceRaw)) || Number(priceRaw) < 0) {
-            UI.toast('请填写价格', 'error'); UI.loadingBtn(sBtn, false); return;
-          }
-          const typeId = w.querySelector('#tk-type').value;
-          const fields = formFieldsOf(typeId);
-          const ext = Object.assign({}, t.ext || {});
-          const top = {};
-          let miss = '';
-          // 只覆盖当前类型**渲染了的**字段；未渲染字段保留原值（切类型/字段裁剪不丢数据——
-          // 曾无条件写 time/endTime/location/seat，movie 改一次就清掉 endTime、火车票清掉 location）
-          fields.forEach(function (f) {
-            const key = f[0];
-            const inp = w.querySelector('[data-fld="' + key + '"]');
-            const v = inp ? String(inp.value == null ? '' : inp.value).trim() : '';
-            if (!v && f[3]) miss = miss || f[1];
-            if (TOP_FIELDS.indexOf(key) >= 0) top[key] = v;
-            else if (v) ext[key] = v; else delete ext[key];
-          });
-          if (miss) { UI.toast('请填写' + miss, 'error'); UI.loadingBtn(sBtn, false); return; }
-          if (!top.date) { UI.toast('请填写日期', 'error'); UI.loadingBtn(sBtn, false); return; }
-          let images, imgErr = false;
-          try { images = await uploader.finalize(); } catch (e) {
-            // 失败保留已存图（含用户本次删掉的不复活），新增图明确提示、不静默丢
-            images = uploader.getPaths(); imgErr = true;
-          }
-          const rname = top.name || ((ext.from && ext.to) ? (ext.from + '→' + ext.to) : (ext.no || '票据'));
-          const rec = Object.assign({}, t, {
-            type: typeId,
-            name: rname,
-            price: Math.abs(Number(w.querySelector('#tk-price').value) || 0),
-            buyDate: w.querySelector('#tk-buy').value || top.date,
-            reimb: w.querySelector('#tk-reimb').value || 'none',
-            ext: ext,
-            images: images
-          });
-          Object.keys(top).forEach(function (k) { rec[k] = top[k]; });
-          if (!rec.arriveDate) rec.arriveDate = rec.date; // 到达日期缺省=出发日期
-          S.saveTicket(rec).then(function () {
-            close();
-            UI.toast(isNew ? '已添加（账单/行程已同步）' : '已保存', 'success');
+          try {
+            const priceRaw = w.querySelector('#tk-price').value.trim();
+            if (priceRaw === '' || isNaN(Number(priceRaw)) || Number(priceRaw) < 0) {
+              UI.toast('请填写价格', 'error'); return null;
+            }
+            const typeId = w.querySelector('#tk-type').value;
+            const fields = formFieldsOf(typeId);
+            const ext = Object.assign({}, t.ext || {});
+            const top = {};
+            let miss = '';
+            // 只覆盖当前类型**渲染了的**字段；未渲染字段保留原值（切类型/字段裁剪不丢数据——
+            // 曾无条件写 time/endTime/location/seat，movie 改一次就清掉 endTime、火车票清掉 location）
+            fields.forEach(function (f) {
+              const key = f[0];
+              const inp = w.querySelector('[data-fld="' + key + '"]');
+              const v = inp ? String(inp.value == null ? '' : inp.value).trim() : '';
+              if (!v && f[3]) miss = miss || f[1];
+              if (TOP_FIELDS.indexOf(key) >= 0) top[key] = v;
+              else if (v) ext[key] = v; else delete ext[key];
+            });
+            if (miss) { UI.toast('请填写' + miss, 'error'); return null; }
+            if (!top.date) { UI.toast('请填写日期', 'error'); return null; }
+            let images, imgErr = false;
+            try { images = await uploader.finalize(); } catch (e) {
+              // 失败保留已存图（含用户本次删掉的不复活），新增图明确提示、不静默丢
+              images = uploader.getPaths(); imgErr = true;
+            }
+            const rname = top.name || ((ext.from && ext.to) ? (ext.from + '→' + ext.to) : (ext.no || '票据'));
+            const rec = Object.assign({}, t, {
+              type: typeId,
+              name: rname,
+              price: Math.abs(Number(w.querySelector('#tk-price').value) || 0),
+              buyDate: w.querySelector('#tk-buy').value || top.date,
+              reimb: w.querySelector('#tk-reimb').value || 'none',
+              ext: ext,
+              images: images
+            });
+            Object.keys(top).forEach(function (k) { rec[k] = top[k]; });
+            if (!rec.arriveDate) rec.arriveDate = rec.date; // 到达日期缺省=出发日期
+            await S.saveTicket(rec);
             if (rec.reimb !== 'none' && !isNew) UI.toast('报销票不记账：自动账单已回收', 'info');
             if (imgErr) UI.toast('图片上传失败，新增图片未保存', 'error');
-            setTimeout(function () { render(document.getElementById('main-content')); }, 60);
-          }).catch(function (e) {
+            return rec;
+          } catch (e) {
             UI.toast('保存失败：' + ((e && e.message) || e) + '，请重试', 'error');
+            return null;
+          } finally {
             UI.loadingBtn(sBtn, false);
+          }
+        }
+        sBtn.addEventListener('click', function () {
+          doSaveRec().then(function (rec) {
+            if (!rec) return;
+            close();
+            UI.toast(isNew ? '已添加（账单/行程已同步）' : '已保存', 'success');
+            setTimeout(function () { render(document.getElementById('main-content')); }, 60);
+          });
+        });
+        const againBtn = w.querySelector('[data-x=again]');
+        if (againBtn) againBtn.addEventListener('click', function () {
+          doSaveRec().then(function (rec) {
+            if (!rec) return; // 校验/保存失败：保留弹窗与已填输入（旧实现盲关弹窗全丢）
+            close();
+            UI.toast('已保存，继续录入下一张', 'success');
+            setTimeout(function () { render(document.getElementById('main-content')); }, 60);
+            // 显式新建模式（传 null+预设）：旧实现传部分对象被当成"编辑"，续录断链
+            openEditor(null, {
+              type: w.querySelector('#tk-type') ? w.querySelector('#tk-type').value : (rec.type || 'train'),
+              buyDate: rec.buyDate || U.todayStr()
+            });
           });
         });
       }

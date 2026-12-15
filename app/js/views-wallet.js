@@ -389,7 +389,9 @@ window.WalletView = (function () {
       (list.length
         ? billsGroupedHTML(list, bulkMode)
         : (function () {
-          const hasFilter = !!(filters.q || filters.catId || filters.type || filters.accountId || filters.date || filters.month);
+          const hasFilter = !!(filters.q || filters.catId || filters.type || filters.accountId || filters.date || filters.month) ||
+            // 周期限定也算筛选（v1.2.7）：本月无账但历史有账 ≠ "还没有记账记录"
+            (filters.range !== 'all' && ((S.getDB().wallet || {}).bills || []).length > 0);
           // 空态卡化（丙3）：.empty-state.empty-card 统一结构（图标48 + 文案 + 引导按钮）
           return '<div class="empty-state empty-card"><div class="empty-icon">' + UI.icon('receipt', 48) + '</div>' +
             '<p>' + (hasFilter ? '没有符合筛选的结果' : '还没有记账记录') + '</p>' +
@@ -658,7 +660,7 @@ window.WalletView = (function () {
       '</div></div>';
 
     UI.modal({
-      title: editing ? '编辑账单' : '记一笔', width: 640,
+      title: editing ? '编辑账单' : '记一笔', width: 640, formGuard: true,
       onClose: function () {
         if (tplOutsideFn) { document.removeEventListener('click', tplOutsideFn); tplOutsideFn = null; }
       },
@@ -923,6 +925,9 @@ window.WalletView = (function () {
             tagIds: tagIds,
             accountName: accountName(w.querySelector('#yw-acc').value),
             source: bill ? (bill.source || 'manual') : 'manual',
+            // ticketId 随编辑继承（v135 稽核修复）：丢了会让删账单不解绑票据、
+            // 下次存票复活出重复账单（金额双计）
+            ticketId: bill ? (bill.ticketId || '') : '',
             createdAt: bill ? bill.createdAt : undefined,
             updatedAt: new Date().toISOString()
           };
@@ -965,9 +970,9 @@ window.WalletView = (function () {
         w.querySelector('[data-x=s]').addEventListener('click', function () { doSave(false); });
         const moreBtn = w.querySelector('[data-x=more]');
         if (moreBtn) moreBtn.addEventListener('click', function () { doSave(true); });
-        // 快捷键：Enter=记一笔，Esc=关闭（输入法组词中不拦截）
+        // 快捷键：Enter=记一笔（输入法组词中不拦截）。
+        // Esc 交给 UI.modal 统一处理（formGuard 先确认再关，防误触丢已填内容）
         w.addEventListener('keydown', function (e) {
-          if (e.key === 'Escape') { close(); return; }
           if (e.key === 'Enter' && !e.isComposing) {
             e.preventDefault();
             doSave(false);
@@ -1446,7 +1451,10 @@ window.WalletView = (function () {
 
     preview.querySelector('#imp-cancel').addEventListener('click', function () { preview.innerHTML = ''; });
     preview.querySelector('#imp-sel-all').addEventListener('click', function () {
-      preview.querySelectorAll('.imp-row').forEach(function (c) { c.checked = true; });
+      // 全选只作用主表行：重复区（#imp-dup-list）默认不导入，勾进来=重复账单双计（v135 修复）
+      preview.querySelectorAll('.imp-row').forEach(function (c) {
+        if (!c.closest('#imp-dup-list')) c.checked = true;
+      });
     });
     preview.querySelector('#imp-sel-none').addEventListener('click', function () {
       preview.querySelectorAll('.imp-row').forEach(function (c) { c.checked = false; });

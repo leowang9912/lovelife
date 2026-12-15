@@ -423,8 +423,12 @@ window.Models = (function () {
       monthSpend: sum(month, function (r) { return Number(r.price) || 0; }),
       totalSpend: sum(recs, function (r) { return Number(r.price) || 0; }),
       monthCalories: sum(month, function (r) { return Number(r.calories) || 0; }),
-      avgRating: recs.filter(function (r) { return r.rating; }).length
-        ? sum(recs, function (r) { return Number(r.rating) || 0; }) / recs.filter(function (r) { return r.rating; }).length : 0,
+      // 评分均值只统计「有评分」的记录（0 星是有效评分要计入；未评分不计）——
+      // 此前用 truthy 过滤分母，[0,5] 会算成 5.0（0 星被双双漏掉）
+      avgRating: (function () {
+        const rated = recs.filter(function (r) { return r.rating != null && r.rating !== ''; });
+        return rated.length ? rated.reduce(function (s, r) { return s + (Number(r.rating) || 0); }, 0) / rated.length : 0;
+      })(),
       byMeal: byMeal, byType: byType, byTag: byTag, byCuisine: byCuisine
     };
   }

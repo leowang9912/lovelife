@@ -71,8 +71,8 @@ window.SettingsView = (function () {
         '<div class="btn-row">' +
         '<button class="btn btn-primary btn-sm" id="btn-move-root">' + UI.icon('folder-sync', 14) + ' 迁移并切换</button>' +
         '<button class="btn btn-ghost btn-sm" id="btn-export">' + UI.icon('download', 14) + ' 导出全量备份包</button>' +
-        '<button class="btn btn-ghost btn-sm" id="btn-import">' + UI.icon('upload', 14) + ' 从备份恢复</button>' +
-        '<input type="file" id="import-file" accept=".gz,.tar,.tgz" hidden></div>' +
+        '<button class="btn btn-ghost btn-sm" id="btn-restore">' + UI.icon('upload', 14) + ' 从备份恢复</button>' +
+        '<input type="file" id="restore-file" accept=".gz,.tar,.tgz" hidden></div>' +
         '<h4 class="detail-sub">数据体检</h4>' +
         '<p class="muted small">检查并修复：账单与词条/美食的悬空关联、自动同步的孤儿记录、余额快照的失效账户。安全可重复执行。</p>' +
         '<div class="btn-row"><button class="btn btn-ghost btn-sm" id="btn-repair">' + UI.icon('stethoscope', 14) + ' 开始体检</button>' +
@@ -175,13 +175,16 @@ window.SettingsView = (function () {
     const hidden = db.settings.navHidden || [];
     box.innerHTML = list.map(function (n, i) {
       const hid = hidden.indexOf(n.id) >= 0;
+      // 「设置」钉在侧栏底部、首/末行移动是无效操作（v1.2.7）：不再渲染误导性按钮
+      const canMove = n.id !== 'settings';
       return '<div class="mini-row"><span class="flex1">' + UI.icon(n.icon, 14) + ' ' + n.label +
         (hid ? '<span class="muted small"> · 已屏蔽</span>' : '') + '</span>' +
         (n.id === 'settings' ? '' :
           '<button class="btn-icon" data-nav-hide="' + U.escapeHtml(n.id) + '" title="' + (hid ? '恢复显示' : '屏蔽（侧栏隐藏）') + '">' +
           UI.icon(hid ? 'eye' : 'eye-off', 14) + '</button>') +
-        '<button class="btn-icon" data-nav-up="' + i + '" title="上移">' + UI.icon('chevron-up', 14) + '</button>' +
-        '<button class="btn-icon" data-nav-down="' + i + '" title="下移">' + UI.icon('chevron-down', 14) + '</button></div>';
+        (canMove ? '<button class="btn-icon" data-nav-up="' + i + '"' + (i === 0 ? ' disabled' : '') + ' title="上移">' + UI.icon('chevron-up', 14) + '</button>' : '') +
+        (canMove ? '<button class="btn-icon" data-nav-down="' + i + '"' + (i === list.length - 1 ? ' disabled' : '') + ' title="下移">' + UI.icon('chevron-down', 14) + '</button>' : '') +
+        '</div>';
     }).join('');
     // 屏蔽/恢复：侧栏实时起效
     box.querySelectorAll('[data-nav-hide]').forEach(function (b) {
@@ -447,11 +450,12 @@ window.SettingsView = (function () {
         UI.toast('已导出 ' + n, 'success');
       } catch (e) { UI.toast(e.message, 'error'); }
     });
-    root.querySelector('#btn-import').addEventListener('click', function () {
-      root.querySelector('#import-file').click();
+    root.querySelector('#btn-restore').addEventListener('click', function () {
+      root.querySelector('#restore-file').click();
     });
-    root.querySelector('#import-file').addEventListener('change', async function (e) {
+    root.querySelector('#restore-file').addEventListener('change', async function (e) {
       const f = e.target.files[0];
+      e.target.value = ''; // 重置选择（v1.2.7）：失败/取消后再选同一文件也能触发 change
       if (!f) return;
       // 文案与实际一致（A16）：恢复是与当前数据合并（备份里缺的文件保留现状），不是整体覆盖
       // 甲17：确认框提示自动备份；服务端恢复前本身也会留快照（恢复前快照已有，这里补自动导出）
@@ -511,12 +515,14 @@ window.SettingsView = (function () {
     // 月度总预算 + 物品分域预算：只写 monthlyTotal+categories，walletCats 由记账设置单独维护，此处不动
     root.querySelector('#btn-save-budget').addEventListener('click', async function () {
       db.settings.budget = db.settings.budget || {};
-      db.settings.budget.monthlyTotal = Number(root.querySelector('#b-total').value) || 0;
+      // 预算不允许负数（v1.2.7）：越界钳制为 0
+      const bnum = function (sel) { return Math.max(0, Number(root.querySelector(sel).value) || 0); };
+      db.settings.budget.monthlyTotal = bnum('#b-total');
       db.settings.budget.categories = {
-        digital: Number(root.querySelector('#b-digital').value) || 0,
-        clothing: Number(root.querySelector('#b-clothing').value) || 0,
-        life: Number(root.querySelector('#b-life').value) || 0,
-        food: Number(root.querySelector('#b-food').value) || 0
+        digital: bnum('#b-digital'),
+        clothing: bnum('#b-clothing'),
+        life: bnum('#b-life'),
+        food: bnum('#b-food')
       };
       await S.saveSettings();
       UI.toast('预算已保存', 'success');
@@ -556,7 +562,12 @@ window.SettingsView = (function () {
               rv = null;
             }
           }
-          edits.push({ kind: kind, cat: cat, ly: ly, rv: rv });
+          edits.push({
+            kind: kind, cat: cat, ly: ly, rv: rv,
+            lyBlank: lifeStr === '', rvBlank: resStr === '',
+            lyUntouched: lifeStr !== '' && lifeStr === (lifeEl.getAttribute('data-init') || ''),
+            rvUntouched: resStr !== '' && resStr === (resEl.getAttribute('data-init') || '')
+          });
         });
       });
       if (errs.length) {
@@ -570,13 +581,16 @@ window.SettingsView = (function () {
       db.settings.costModelOverrides = db.settings.costModelOverrides || {};
       edits.forEach(function (e) {
         const cat = e.cat;
-        if (e.ly !== null) cat.lifeYears = e.ly;
-        // 残值率留空 = 不覆盖（防 Number('')=0 把 0 写进覆盖）
-        if (e.rv !== null) cat.residualRate = e.rv;
         // 键带 kind 前缀：digital「配件」与 clothing「配饰」同 id 'acc'，裸 id 会互相覆盖（v1.0.9 修复）
-        db.settings.costModelOverrides[e.kind + ':' + cat.id] = {
-          lifeYears: cat.lifeYears, residualRate: cat.residualRate
-        };
+        const key = e.kind + ':' + cat.id;
+        const cur = Object.assign({}, db.settings.costModelOverrides[key] || {});
+        // 三态（v1.2.7）：改动=写覆盖；清空=删覆盖回默认；未动=不粘覆盖（此前整行无条件重写会把默认值也存成覆盖）
+        if (e.lyBlank) { cat.lifeYears = 5; delete cur.lifeYears; }
+        else if (e.ly !== null && !e.lyUntouched) { cat.lifeYears = e.ly; cur.lifeYears = e.ly; }
+        if (e.rvBlank) { cat.residualRate = 0.1; delete cur.residualRate; }
+        else if (e.rv !== null && !e.rvUntouched) { cat.residualRate = e.rv; cur.residualRate = e.rv; }
+        if (cur.lifeYears != null || cur.residualRate != null) db.settings.costModelOverrides[key] = cur;
+        else delete db.settings.costModelOverrides[key]; // 无任何覆盖=整键删除
       });
       await S.saveSettings();
       UI.toast('成本模型已保存', 'success');
@@ -598,8 +612,9 @@ window.SettingsView = (function () {
         resEl.classList.remove('input-err');
         cat.lifeYears = 5;
         cat.residualRate = 0.1;
+        // 恢复默认=删除自定义覆盖（v1.2.7）：此前把 5/0.1 当覆盖存下，后续默认值升级不会跟随
         db.settings.costModelOverrides = db.settings.costModelOverrides || {};
-        db.settings.costModelOverrides[kind + ':' + cat.id] = { lifeYears: 5, residualRate: 0.1 };
+        delete db.settings.costModelOverrides[kind + ':' + cat.id];
         await S.saveSettings();
         const errBox = root.querySelector('#cost-err');
         if (errBox) errBox.innerHTML = '';
@@ -639,7 +654,9 @@ window.SettingsView = (function () {
     });
     // v1.1.9 稽核：偏好项变更即存（对齐板块勾选的行为），不再依赖底部保存按钮
     const savePref = async function () {
-      db.settings.idleWarnDays = Number(root.querySelector('#set-idle').value) || 60;
+      // 吃灰阈值必须为正整数（v1.2.7）：0/负数/垃圾输入回退 60
+      const idleN = Math.round(Number(root.querySelector('#set-idle').value) || 0);
+      db.settings.idleWarnDays = idleN > 0 ? idleN : 60;
       db.settings.foodMealQuick = (root.querySelector('#set-meal-quick') || {}).value === 'hover' ? 'hover' : 'always';
       await S.saveSettings();
       UI.toast('偏好已保存', 'success');
@@ -729,8 +746,8 @@ window.SettingsView = (function () {
       return '<tr data-cid="' + c.id + '"><td>' + UI.iconOrEmoji(c.icon, 16) + ' ' + U.escapeHtml(c.name) +
         (c.children && c.children.length ? '<span class="muted small">（' + c.children.length + ' 个子类）</span>' : '') +
         '</td>' +
-        '<td><input type="number" step="0.5" data-f="life" value="' + (c.lifeYears || '') + '" placeholder="默认 5"></td>' +
-        '<td><input type="number" step="0.01" data-f="res" value="' +
+        '<td><input type="number" step="0.5" data-f="life" data-init="' + (c.lifeYears != null && c.lifeYears !== '' ? c.lifeYears : '') + '" value="' + (c.lifeYears || '') + '" placeholder="默认 5"></td>' +
+        '<td><input type="number" step="0.01" data-f="res" data-init="' + (c.residualRate != null ? c.residualRate : '') + '" value="' +
         (c.residualRate !== undefined && c.residualRate !== null ? c.residualRate : '') + '" placeholder="0~1，如 0.3"></td>' +
         '<td class="cat-act"><button type="button" class="btn btn-ghost btn-sm" data-cost-default' +
         ' title="恢复默认（寿命 5 年 / 残值率 0.1）">恢复默认</button></td></tr>';
@@ -741,5 +758,9 @@ window.SettingsView = (function () {
       '</tbody></table></div>';
   }
 
-  return { render: render };
+  return {
+    render: render,
+    // 账号切换清页面态（v1.2.7）：防上一账号的分标签/体检结果残留
+    resetState: function () { curStab = 'account'; repairResult = ''; }
+  };
 })();

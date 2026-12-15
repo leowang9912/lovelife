@@ -118,6 +118,47 @@ assert r == os.path.join(serve.ROOT, "data"), "fallback to ROOT/data, got %r" % 
 serve.read_app_config = orig_rac
 ok(4)
 
+# ---------- 5) 跨源防护：Host/Origin 校验（P1 安全） ----------
+case(5, "跨源防护：非回环 Host / 跨源 Origin 拒绝，同源与无 Origin 放行")
+H = {"Host": "127.0.0.1:8765"}
+assert serve._origin_allowed(H, 8765), "无 Origin（curl/本机工具）应放行"
+assert serve._origin_allowed(dict(H, Origin="http://127.0.0.1:8765"), 8765), "同源 Origin 应放行"
+assert serve._origin_allowed({"Host": "localhost:8765", "Origin": "http://localhost:8765"}, 8765), "localhost 同源应放行"
+assert serve._origin_allowed({"Host": "[::1]:8765", "Origin": "http://[::1]:8765"}, 8765), "IPv6 回环应放行"
+assert not serve._origin_allowed({"Host": "evil.com:8765"}, 8765), "DNS rebinding（非回环 Host）必须拒绝"
+assert not serve._origin_allowed({"Host": "127.0.0.1:8765", "Origin": "http://evil.com"}, 8765), "跨源 Origin 必须拒绝"
+assert not serve._origin_allowed({"Host": "127.0.0.1:8765", "Origin": "null"}, 8765), "null Origin 必须拒绝"
+assert not serve._origin_allowed({"Host": "127.0.0.1:8765", "Origin": "http://127.0.0.1:9999"}, 8765), "异端口 Origin 必须拒绝"
+ok(5)
+
+# ---------- 6) 更新 URL 白名单（RCE 防护） ----------
+case(6, "更新下载白名单：任意 URL 拒绝，官方源/镜像放行（内层同样校验）")
+assert not serve._update_url_allowed("https://evil.example.com/x.zip"), "任意域名必须拒绝"
+assert not serve._update_url_allowed("http://github.com/a/b/releases/download/x.zip"), "http 必须拒绝"
+assert not serve._update_url_allowed("file:///C:/x.zip"), "file 协议必须拒绝"
+assert not serve._update_url_allowed("https://ghfast.top/https://evil.example.com/x.zip"), "镜像包裹的野源必须拒绝"
+assert serve._update_url_allowed("https://github.com/a/b/releases/download/v1/x.zip"), "github release 应放行"
+assert serve._update_url_allowed("https://objects.githubusercontent.com/x"), "objects.githubusercontent 应放行"
+assert serve._update_url_allowed("https://ghfast.top/https://github.com/a/b/releases/download/v1/x.zip"), "镜像包裹官方源应放行"
+assert serve._update_url_allowed("https://cdn.jsdmirror.com/gh/a/b@main/version.json"), "jsdmirror 应放行"
+ok(6)
+
+# ---------- 7) 更新包 zip-slip 拦截 ----------
+case(7, "更新包校验：zip-slip 成员拒绝，正常包通过")
+def _mkzip(names):
+    zbuf = io.BytesIO()
+    import zipfile as _zf
+    with _zf.ZipFile(zbuf, "w") as z:
+        for n in names:
+            z.writestr(n, b"x")
+    return zbuf.getvalue()
+assert not serve._verify_zip(_mkzip(["app/serve.py", "../evil.py"])), ".. 成员必须拒绝"
+assert not serve._verify_zip(_mkzip(["app/serve.py", "/abs/evil.py"])), "绝对路径成员必须拒绝"
+assert not serve._verify_zip(_mkzip(["app/serve.py", "C:/evil.py"])), "盘符成员必须拒绝"
+assert not serve._verify_zip(_mkzip(["app/other.txt"])), "缺 app/serve.py 必须拒绝"
+assert serve._verify_zip(_mkzip(["release/app/serve.py"])), "正常包应通过"
+ok(7)
+
 shutil.rmtree(root, ignore_errors=True)
 shutil.rmtree(root2, ignore_errors=True)
-print("========== bugfix-security：4 项全部通过 ==========")
+print("========== bugfix-security：7 项全部通过 ==========")
