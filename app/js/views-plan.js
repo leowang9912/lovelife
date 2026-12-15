@@ -18,6 +18,41 @@ window.PlanView = (function () {
   ];
 
   /* 栏目定义：block 归属 + 默认宽度档位 */
+  /* ===== 城市提取（v1.2.7）：站点/机场名 → 城市 =====
+     口径（用户确认）：站点名自动提取，无需手工录入。
+     ① 机场/枢纽别名关键词（首都→北京、萧山→杭州…）；② 城市名包含匹配（长名优先）。
+     提不出的城市不硬归，避免把场馆名当城市。 */
+  const AIRPORT_KEYWORDS = [
+    ['首都', '北京'], ['大兴', '北京'], ['南苑', '北京'], ['虹桥', '上海'], ['浦东', '上海'],
+    ['白云', '广州'], ['宝安', '深圳'], ['萧山', '杭州'], ['禄口', '南京'], ['天府', '成都'], ['双流', '成都'],
+    ['江北', '重庆'], ['长水', '昆明'], ['高崎', '厦门'], ['咸阳', '西安'], ['天河', '武汉'], ['黄花', '长沙'],
+    ['新郑', '郑州'], ['遥墙', '济南'], ['胶东', '青岛'], ['周水子', '大连'], ['地窝堡', '乌鲁木齐'], ['太平', '哈尔滨'],
+    ['龙嘉', '长春'], ['桃仙', '沈阳'], ['白塔', '太原'], ['正定', '石家庄'], ['昌北', '南昌'], ['两江', '桂林'],
+    ['吴圩', '南宁'], ['美兰', '海口'], ['凤凰', '三亚'], ['曹家堡', '西宁'], ['河东', '银川'], ['中川', '兰州'],
+    ['龙洞堡', '贵阳'], ['长乐', '福州'], ['晋江', '泉州'], ['硕放', '无锡'], ['奔牛', '常州'], ['金湾', '珠海']
+  ];
+  const CITY_NAMES = [
+    '北京', '上海', '广州', '深圳', '杭州', '南京', '成都', '重庆', '武汉', '西安', '天津', '苏州', '长沙',
+    '郑州', '青岛', '大连', '宁波', '厦门', '福州', '济南', '合肥', '昆明', '南宁', '南昌', '贵阳', '石家庄',
+    '太原', '沈阳', '长春', '哈尔滨', '乌鲁木齐', '兰州', '西宁', '银川', '呼和浩特', '拉萨', '海口', '三亚',
+    '珠海', '佛山', '东莞', '中山', '惠州', '温州', '金华', '嘉兴', '绍兴', '台州', '泉州', '漳州', '洛阳',
+    '开封', '烟台', '潍坊', '徐州', '常州', '无锡', '南通', '扬州', '镇江', '盐城', '连云港', '芜湖', '蚌埠',
+    '安庆', '九江', '赣州', '株洲', '衡阳', '岳阳', '宜昌', '襄阳', '黄石', '十堰', '柳州', '桂林', '遵义',
+    '绵阳', '宜宾', '泸州', '大理', '丽江', '曲靖', '宝鸡', '咸阳', '天水', '榆林', '唐山', '保定', '邯郸',
+    '秦皇岛', '大同', '包头', '鄂尔多斯', '吉林', '齐齐哈尔', '牡丹江', '佳木斯', '鞍山', '抚顺', '珠海', '湛江'
+  ];
+  function extractCity(s) {
+    s = String(s || '').trim();
+    if (!s) return '';
+    for (let i = 0; i < AIRPORT_KEYWORDS.length; i++) {
+      if (s.indexOf(AIRPORT_KEYWORDS[i][0]) >= 0) return AIRPORT_KEYWORDS[i][1];
+    }
+    for (let i = 0; i < CITY_NAMES.length; i++) {
+      if (s.indexOf(CITY_NAMES[i]) >= 0) return CITY_NAMES[i];
+    }
+    return '';
+  }
+
   const SECTION_META = {
     kpi: { name: 'KPI 总览', block: 'overall', fixed: true, size: 'l' },
     composition: { name: '投入构成', block: 'overall', fixed: true, size: 'm' },
@@ -36,6 +71,7 @@ window.PlanView = (function () {
     ticketSpend: { name: '票据花费（自费）', block: 'ticket', size: 'm' },
     ticketTrips: { name: '年出行次数与地点', block: 'ticket', size: 'm' },
     ticketStations: { name: '出发 / 到达车站', block: 'ticket', size: 'm' },
+    ticketCities: { name: '城市足迹', block: 'ticket', size: 'm' },
     timeTrend: { name: '每日记录时长', block: 'time', size: 'm' },
     wAssets: { name: '资产走势', block: 'overall', size: 'l' },
     game: { name: '游戏通关状态', block: 'digital', size: 's' },
@@ -667,7 +703,7 @@ window.PlanView = (function () {
       const pwd = prevWindow();
       const psd = prevSums(bills, pwd);
       const daily = function (v) { return U.formatMoney(v / dayCount); };
-      const prevDaily = function (v) { return psd.days ? v / psd.days : null; };
+      const prevDaily = function (v) { return pwd.days ? v / pwd.days : null; }; // 对比窗天数在 pwd（psd 只有收支合计）
       return '<div class="yw-daily">' +
         statTile({
           cardCls: 'yw-daily-cell', labelCls: 'yw-bal-label', valCls: 'yw-bal-val',
@@ -830,22 +866,33 @@ window.PlanView = (function () {
         else if (b.type === 'expense') mExp += a;
       });
 
-      /* 甲：「较上月」= 与上月同天数日（1~N 同口径）的总资产，90 天曲线上取点（与曲线同源） */
+      /* 甲：与上月/上周/去年同天数日的总资产对比（1~N 同口径）。
+         对比点在当前周期窗口外（常态）→ 从曲线首日按净影响逐日倒推到对比日取点（与曲线同源），
+         此前只在 dayKeys 里 indexOf，恒为 -1 → 环比永远显示「—」 */
       const prevDayKeyA = U.todayStr(new Date(pwA.start.getFullYear(), pwA.start.getMonth(), pwA.days));
-      const idxA = dayKeys.indexOf(prevDayKeyA);
-      const prevAssets = idxA >= 0 ? series[idxA] : null;
+      let prevAssets = null;
+      if (dayKeys.length) {
+        let cur = series[0];
+        let dd = U.parseDate(dayKeys[0]);
+        for (let i = 0; i < 400 && dd; i++) {
+          const k = U.todayStr(dd);
+          if (k === prevDayKeyA) { prevAssets = cur; break; }
+          cur = cur - (netByDay[k] || 0);
+          dd = new Date(dd.getFullYear(), dd.getMonth(), dd.getDate() - 1);
+        }
+      }
 
       return '<div class="yw-balance" style="margin-bottom:10px">' +
         statTile({
           cardCls: 'yw-bal-cell', labelCls: 'yw-bal-label', valCls: 'yw-bal-val',
           label: '当前总资产', value: U.formatMoney(curTotal),
-          delta: deltaHTML(curTotal, prevAssets, '较上月'),
+          delta: deltaHTML(curTotal, prevAssets, pwA.label),
           sub: deltaAmtHTML(curTotal, curTotal - (mInc - mExp), '较月初')
         }) +
         statTile({
           cardCls: 'yw-bal-cell', labelCls: 'yw-bal-label', valCls: 'yw-bal-val' + (mInc - mExp < 0 ? ' out' : ' in'),
           label: '本月净变动', value: (mInc - mExp >= 0 ? '+' : '') + U.formatMoney(mInc - mExp),
-          delta: deltaAmtHTML(mInc - mExp, pNet, '较上月')
+          delta: deltaAmtHTML(mInc - mExp, pNet, pwA.label)
         }) +
         statTile({
           cardCls: 'yw-bal-cell', labelCls: 'yw-bal-label', valCls: 'yw-bal-val',
@@ -1246,7 +1293,7 @@ window.PlanView = (function () {
     'cPrice', 'cWearRank', 'cOutfitRank', 'cNoWear', 'cBuyTrend', 'cStreak', 'cCatPie',
     'lPrice', 'lCpw', 'lUseRank', 'lOutfitRank', 'lFresh', 'lStock', 'lCatPie',
     'wBalance', 'wTrend', 'wCatPie', 'wDaily', 'wHeat', 'wAssets', 'habitHeat',
-    'timeDist', 'timeTrend', 'ticketSpend', 'ticketTrips', 'ticketStations'];
+    'timeDist', 'timeTrend', 'ticketSpend', 'ticketTrips', 'ticketStations', 'ticketCities'];
 
   /* 补齐/迁移栏目，保留用户已有顺序（块内相对顺序不变） */
   function normalizeSections(db) {
@@ -1777,12 +1824,12 @@ window.PlanView = (function () {
         if (r.max > 0) {
           const pct = Math.min(100, Math.round(r.v / r.max * 100));
           const over = r.v > r.max;
-          return '<div class="rank-row"><div class="rank-label" title="' + U.escapeHtml(r.label) + '"><span class="rank-label-text">' + r.label + '</span></div>' +
+          return '<div class="rank-row"><div class="rank-label" title="' + U.escapeHtml(r.label) + '"><span class="rank-label-text">' + U.escapeHtml(r.label) + '</span></div>' +
             '<div class="rank-bar-track"><div class="rank-bar-fill" style="width:' + pct + '%;background:' + (over ? '#ff3b30' : '#34c759') + '"></div></div>' +
             '<div class="rank-value">' + U.formatMoney(r.v) + ' / ' + U.formatMoney(r.max) + '</div></div>';
         }
         // 未设置预算：灰虚线占位，不误导成"健康"
-        return '<div class="rank-row"><div class="rank-label" title="' + U.escapeHtml(r.label) + '"><span class="rank-label-text">' + r.label + '</span></div>' +
+        return '<div class="rank-row"><div class="rank-label" title="' + U.escapeHtml(r.label) + '"><span class="rank-label-text">' + U.escapeHtml(r.label) + '</span></div>' +
           '<div class="rank-bar-track no-budget"></div>' +
           '<div class="rank-value">' + U.formatMoney(r.v) + ' <span class="muted small">未设置预算</span></div></div>';
       }).join('') +
@@ -2292,6 +2339,50 @@ window.PlanView = (function () {
         ? (fromRows.length ? '<div class="muted small" style="margin-bottom:4px">出发站</div>' + C.rankBars(fromRows) : '') +
           (toRows.length ? '<div class="muted small" style="margin:8px 0 4px">到达站</div>' + C.rankBars(toRows) : '')
         : emptyHint('记录带出发/到达站的车票、机票后显示', 'tickets');
+      return;
+    }
+    if (id === 'ticketCities') {
+      // v1.2.7：去过的城市（站点/机场名自动提取）+ 年度城市足迹（🆕 首次到访标记）
+      const items = ((db.tickets || {}).items) || [];
+      if (!items.length) { body.innerHTML = emptyHint('去「我的票据」记录车票、机票后显示', 'tickets'); return; }
+      const cityCount = {}, firstYear = {}, byYear = {};
+      items.forEach(function (x) {
+        const y = (x.date || '').slice(0, 4);
+        const found = {};
+        [x.ext && x.ext.from, x.ext && x.ext.to, x.location].forEach(function (raw) {
+          const c = extractCity(raw);
+          if (c) found[c] = 1;
+        });
+        if (!Object.keys(found).length) {
+          // 车票名形如「北京→上海」也含城市；仅在站点/地点都提不出时兜底（防影片名误匹配）
+          const c = extractCity(x.name);
+          if (c) found[c] = 1;
+        }
+        Object.keys(found).forEach(function (c) {
+          cityCount[c] = (cityCount[c] || 0) + 1;
+          if (y) {
+            if (!firstYear[c] || y < firstYear[c]) firstYear[c] = y;
+            (byYear[y] = byYear[y] || {})[c] = 1;
+          }
+        });
+      });
+      const cityRows = Object.keys(cityCount).map(function (k) {
+        return { label: k, value: cityCount[k], valueText: cityCount[k] + ' 次' };
+      }).sort(function (a, b) { return b.value - a.value; }).slice(0, 10);
+      if (!cityRows.length) { body.innerHTML = emptyHint('记录带出发/到达站的车票、机票后显示', 'tickets'); return; }
+      const years = Object.keys(byYear).sort().reverse();
+      let footHTML = '';
+      years.forEach(function (y) {
+        const cs = Object.keys(byYear[y]).sort();
+        footHTML += '<div class="muted small" style="margin:8px 0 4px">' + y + ' · ' + cs.length + ' 城</div>' +
+          '<div style="display:flex;flex-wrap:wrap;gap:4px">' + cs.map(function (c) {
+            return '<span class="tag">' + U.escapeHtml(c) + (firstYear[c] === y ? ' 🆕' : '') + '</span>';
+          }).join('') + '</div>';
+      });
+      body.innerHTML =
+        '<div class="muted small" style="margin-bottom:4px">去过的城市（共 ' + Object.keys(cityCount).length + ' 城）</div>' +
+        C.rankBars(cityRows) +
+        '<div class="muted small" style="margin:10px 0 2px">年度足迹（🆕 = 该年首次到访）</div>' + footHTML;
       return;
     }
     /* ===== v1.1.8 P2-12：美食类加栏 ===== */

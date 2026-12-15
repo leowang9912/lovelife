@@ -64,12 +64,13 @@ window.HomeView = (function () {
       '<div class="home-date">' + U.cnDate(t) + ' ' + weekName() + cdBrief + '</div>' +
       '</div>' +
 
-      // 四大快捷记录（大按钮、各颜色）
+      // 五大快捷记录（大按钮、各颜色，一行 5 个）
       '<div class="home-quick-grid">' +
       homeQuick('hq-digital', 'gamepad-2', '记数码', '#0071e3') +
       homeQuick('hq-clothing', 'shirt', '记衣服', '#ff2d55') +
       homeQuick('hq-life', 'heart', '记美妆', '#af52de') +
       homeQuick('hq-bill', 'wallet', '记一笔账', '#34c759') +
+      homeQuick('hq-ticket', 'ticket', '记票据', '#ff9500') +
       '</div>' +
 
       // 打卡区（完成态）
@@ -1380,6 +1381,10 @@ window.HomeView = (function () {
     });
     root.querySelector('#hq-bill').addEventListener('click', function () {
       window.WalletView.openBillForm(null);
+    });
+    root.querySelector('#hq-ticket').addEventListener('click', function () {
+      // 直接弹「添加票据」（与其他四个快捷按钮直开编辑器的行为一致，v1.2.7）
+      window.TicketsView.openEditor(null);
     });
     // 打卡（v1.2.5：美食四合一分餐格 + 穿搭单打卡）——独立绑定，局部重渲复用
     bindChecks(root, outfitDone, foodDone);

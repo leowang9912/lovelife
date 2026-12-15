@@ -75,7 +75,7 @@ PORT = 8765
 # 服务端构建版本（release.py 发版时与 version.json 同步）。
 # 与 version.json 不一致 = 更新只换了 exe 没换 version.json（反之亦然），
 # 设置页据此提示"更新未完整落地"。
-SERVER_BUILD = "1.2.6"
+SERVER_BUILD = "1.2.7"
 
 _lock = threading.Lock()
 
@@ -1550,11 +1550,48 @@ def _resolve_acc_id(acc_id, accounts, fallback=True):
 
 
 # ---------------- HTTP ----------------
+def _origin_allowed(headers, port):
+    """跨源请求判定（P1 安全，纯函数便于单测）：
+    · Host 必须是本机回环（127.0.0.1/localhost/::1）——防 DNS rebinding（evil.com 解析到 127.0.0.1）
+    · Origin 存在时必须与自身同源（同回环主机+同端口）；"null"（沙箱/本地文件）拒绝
+    · 无 Origin 的非浏览器客户端（curl/测试/本机工具）放行
+    恶意网页可以 no-cors 发出 text/plain POST 并真实送达——没有这层校验，
+    /api/save（清数据）、/api/update/apply（装任意代码）都会被打穿。"""
+    try:
+        host = (urllib.parse.urlsplit("//" + (headers.get("Host") or "").strip()).hostname or "").lower()
+    except Exception:
+        return False
+    if host not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    origin = (headers.get("Origin") or "").strip()
+    if not origin:
+        return True
+    if origin == "null":
+        return False
+    try:
+        o = urllib.parse.urlparse(origin)
+    except Exception:
+        return False
+    if (o.hostname or "").lower() not in ("127.0.0.1", "localhost", "::1"):
+        return False
+    try:
+        oport = o.port or (443 if o.scheme == "https" else 80)
+    except ValueError:
+        return False
+    return oport == port
+
+
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
     def log_message(self, fmt, *args):
         pass
+
+    def _cross_origin_ok(self):
+        """跨源防护（P1 安全）：Host 必须是本机回环（防 DNS rebinding），Origin 存在时必须
+        与自身同源。恶意网页一条 fetch 即可打本机接口（清数据/装更新）——一律 403。
+        无 Origin 的非浏览器客户端（curl/测试/更新器）放行。"""
+        return _origin_allowed(self.headers, self.server.server_address[1])
 
     def _send(self, code, body, ctype="application/json; charset=utf-8", extra=None):
         if isinstance(body, str):
@@ -1672,6 +1709,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         # 与 do_POST 对齐：任何异常回 JSON 500，不让连接裸断（前端只能看到 network error）
         _touch_activity()  # 任何请求=客户端还在，取消关窗退出倒计时
+        if not self._cross_origin_ok():
+            return self._json({"error": "forbidden: cross-origin"}, 403)
         try:
             self._do_GET_impl()
         except Exception as e:
@@ -1761,6 +1800,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self):
         _touch_activity()  # 任何请求=客户端还在
+        if not self._cross_origin_ok():
+            return self._json({"error": "forbidden: cross-origin"}, 403)
         parsed = urllib.parse.urlparse(self.path)
         path = parsed.path
         try:
@@ -1771,6 +1812,9 @@ class Handler(BaseHTTPRequestHandler):
                 _CLIENT_GONE[0] = True
                 return self._json({"ok": True})
             if path == "/api/save":
+                # 请求体上限（对齐 /api/import/parse）：异常大的保存请求直接 413
+                if int(self.headers.get("Content-Length") or 0) > 20 * 1024 * 1024:
+                    return self._json({"error": "保存内容过大（超过 20MB）"}, 413)
                 return self._handle_save()
             if path == "/api/upload":
                 return self._handle_upload(self._acc(parsed))
@@ -2195,12 +2239,14 @@ try {
         url = payload.get("url") or ""
         if not url:
             return self._json({"ok": False, "error": "缺少下载地址"}, 400)
+        if not _update_url_allowed(url):
+            return self._json({"ok": False, "error": "下载地址不在白名单内，已拒绝"}, 400)
         with _update_lock:
             if UPDATE_STATE["state"] == "downloading":
                 return self._json({"ok": True, "state": "downloading", "message": "更新正在下载中"})
             if UPDATE_STATE["state"] == "done":
                 return self._json({"ok": True, "state": "done", "message": "更新已完成，等待重启"})
-            start_update_job(url)
+            start_update_job(url, payload.get("sha256"))
         return self._json({"ok": True, "state": "downloading", "message": "下载已开始"})
 
     def _handle_update_status(self):
@@ -2574,19 +2620,43 @@ def _read_update_done_flag():
         return None
 
 
-def start_update_job(url):
+def _update_url_allowed(url):
+    """更新下载地址白名单（P1 安全/供应链）：仅 https + 官方源/既有镜像；
+    镜像包裹（ghfast/gh-proxy/mirror.ghproxy）的内层地址也必须是官方源。
+    没有这层校验，/api/update/apply 会下载任意 URL 的 zip 并覆盖安装（RCE）。"""
+    try:
+        u = urllib.parse.urlparse(url)
+    except Exception:
+        return False
+    if u.scheme != "https":
+        return False
+    for prefix in ("https://ghfast.top/", "https://gh-proxy.com/", "https://mirror.ghproxy.com/"):
+        if url.startswith(prefix):
+            return _update_url_allowed(url[len(prefix):])
+    host = (u.hostname or "").lower()
+    return host in ("github.com", "objects.githubusercontent.com", "raw.githubusercontent.com", "cdn.jsdmirror.com")
+
+
+def start_update_job(url, sha256=None):
     """后台线程执行 下载 -> 校验 -> 安装；HTTP 请求立即返回"""
     UPDATE_STATE.update(state="downloading", downloaded=0, total=0, source="", error="", phase="downloading")
-    threading.Thread(target=_update_job, args=(url,), daemon=True).start()
+    threading.Thread(target=_update_job, args=(url, sha256), daemon=True).start()
 
 
-def _update_job(url):
+def _update_job(url, sha256=None):
     try:
         data = _download_with_progress(url)
         if data is None:
             with _update_lock:
                 UPDATE_STATE.update(state="failed", phase="", error=UPDATE_STATE["error"] or "下载失败，请检查网络")
             return
+        if sha256:
+            import hashlib
+            digest = hashlib.sha256(data).hexdigest()
+            if digest.lower() != str(sha256).strip().lower():
+                with _update_lock:
+                    UPDATE_STATE.update(state="failed", phase="", error="更新包校验和不匹配（%s）" % digest[:12])
+                return
         with _update_lock:
             UPDATE_STATE["phase"] = "verifying"
         if not _verify_zip(data):
@@ -2648,6 +2718,10 @@ def _verify_zip(data):
         if bad is not None:
             raise IOError("corrupt entry: %s" % bad)
         names = [n.replace(chr(92), "/") for n in zf.namelist()]
+        for n in names:
+            segs = n.split("/")
+            if n.startswith("/") or ".." in segs or (segs and ":" in segs[0]):
+                raise IOError("unsafe entry: %s" % n)  # zip-slip：绝对路径/盘符/.. 一律拒绝
         if not any(n.endswith("app/serve.py") for n in names):
             raise IOError("missing app/serve.py")
         return True

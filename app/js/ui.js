@@ -79,7 +79,8 @@ window.UI = (function () {
         }
       }
     });
-    // Esc 统一关闭（甲8）：IME 组词中不拦截；只最上层弹窗响应
+    // Esc 统一关闭（甲8）：IME 组词中不拦截；只最上层弹窗响应。
+    // 设计语义（v116 甲8 用例锁定）：Esc=快速关闭；formGuard 仅拦「点遮罩」误触
     keyHandler = function (e) {
       if (e.isComposing || e.keyCode === 229) return;
       if (e.key !== 'Escape' && e.key !== 'Esc') return;
@@ -128,6 +129,8 @@ window.UI = (function () {
           // 不抢 Enter（让换行进原文）；弹窗有输入框时仅按钮聚焦才确认，无输入框直接确认（保守）
           keyHandler = function (e) {
             if (e.isComposing || e.keyCode === 229) return;
+            // 只最上层确认框响应；焦点在下层弹窗按钮上时不抢 Enter（防「确认+底层按钮」双触发）
+            if (modalStack[modalStack.length - 1] !== wrap) return;
             if (e.key === 'Escape' || e.key === 'Esc') {
               e.preventDefault();
               done(false); close();
@@ -138,6 +141,7 @@ window.UI = (function () {
             const tag = String(t.tagName || '').toLowerCase();
             if (tag === 'textarea' || t.isContentEditable) return;
             const onButton = !!(t.closest && t.closest('button'));
+            if (onButton && !wrap.contains(t)) return; // 焦点在底层按钮：交还给该按钮，不连带确认
             if (wrap.querySelector('input, textarea, select') && !onButton) return;
             e.preventDefault();
             done(true); close();
@@ -490,11 +494,14 @@ window.UI = (function () {
           segs.forEach(function (s) { s.disabled = !!v; });
         }
       });
-      /* 三段聚合：全空=''（合法清空）；不完整/非法=null；合法=YYYY-MM-DD */
+      /* 三段聚合：全空=''（合法清空）；不完整/非法=null；合法=YYYY-MM-DD。
+         年份口径与月历/方向键一致（1900-2100）：越界视为非法（v1.2.7 统一） */
       function segCollect() {
         const y = segs[0].value.trim(), m = segs[1].value.trim(), d = segs[2].value.trim();
         if (!y && !m && !d) return '';
         if (!y || !m || !d) return null;
+        const yNum = Number(y);
+        if (isNaN(yNum) || yNum < 1900 || yNum > 2100) return null;
         return dpParseLoose(y + '-' + ('0' + m).slice(-2) + '-' + ('0' + d).slice(-2));
       }
       function segCommit() {
@@ -534,6 +541,9 @@ window.UI = (function () {
           if ((idx === 0 && len >= 4) || (idx > 0 && len >= 2)) {
             if (idx < 2) segs[idx + 1].focus();
           }
+          // 完整合法即同步提交（防丢改动）：点「保存」的 click 早于 blur 的异步提交，
+          // 旧实现会把未提交的日期改动存成旧值（WebKit 按钮不夺焦时 blur 根本不触发）
+          if (segCollect() !== null) segCommit();
         });
         s.addEventListener('keydown', function (e) {
           if (e.isComposing || e.keyCode === 229) return;
@@ -550,6 +560,7 @@ window.UI = (function () {
           } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
             e.preventDefault();
             segStep(idx, e.key === 'ArrowUp' ? 1 : -1);
+            if (segCollect() !== null) segCommit(); // 同步提交，防保存读到旧日期
           } else if (e.key === 'Backspace' && !s.value && idx > 0) {
             segs[idx - 1].focus();
           }
@@ -1396,7 +1407,8 @@ window.UI = (function () {
       item.warrantyEnd = fd.get('warrantyEnd') || '';
       item.firmware = (fd.get('firmware') || '').trim();
       const bh = fd.get('batteryHealth');
-      item.batteryHealth = bh === '' ? null : Number(bh);
+      // 数值范围收口（v1.2.7）：越界钳制，防 500% 电池/负寿命等脏数据入库
+      item.batteryHealth = bh === '' ? null : Math.min(100, Math.max(0, Number(bh) || 0));
       // 所属主机：自己/自己的下级（循环挂靠）即便被伪造提交也丢弃（下拉已过滤，此处兜底）
       let pid = fd.get('parentItemId') || '';
       if (pid && (pid === item.id ||
@@ -1405,14 +1417,14 @@ window.UI = (function () {
       }
       item.parentItemId = pid;
       const el = fd.get('estimatedLifeYears');
-      item.estimatedLifeYears = el === '' ? null : Number(el);
+      item.estimatedLifeYears = el === '' ? null : Math.max(0, Number(el) || 0);
       const er = fd.get('estimatedResalePrice');
-      item.estimatedResalePrice = er === '' ? null : Number(er);
+      item.estimatedResalePrice = er === '' ? null : Math.max(0, Number(er) || 0);
     }
     if (item.kind === 'game') {
       item.gameStatus = fd.get('gameStatus') || 'unopened';
       const ph = fd.get('playHours');
-      item.playHours = ph === '' ? null : Number(ph);
+      item.playHours = ph === '' ? null : Math.max(0, Number(ph) || 0);
     }
     if (item.kind === 'clothing') {
       item.color = (fd.get('color') || '').trim();
@@ -1422,7 +1434,7 @@ window.UI = (function () {
       item.styleType = (fd.get('styleType') || '').trim();
       item.washMethod = fd.get('washMethod') || '';
       item.lastCleanedDate = fd.get('lastCleanedDate') || '';
-      item.manualWearCount = Number(fd.get('manualWearCount')) || 0;
+      item.manualWearCount = Math.max(0, Number(fd.get('manualWearCount')) || 0);
       item.wrinkleProne = fd.get('wrinkleProne') === 'on';
       item.valuable = fd.get('valuable') === 'on';
       item.keepTag = fd.get('keepTag') === 'on';

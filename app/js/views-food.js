@@ -45,7 +45,8 @@ window.FoodView = (function () {
           (n ? ' · 已录 ' + n + ' 条' : ' · 点击筛选/录入') + '">' + p.slot + '</button>';
       }).join('') + '</div>';
       cells += '<div class="cal-cell' + (isToday ? ' cal-today' : '') + (recs.length ? ' cal-has' : '') + '" data-date="' + dateStr + '">' +
-        '<div class="cal-day-row"><div class="cal-day">' + d + '</div>' + mealRow + '</div>' +
+        '<div class="cal-day-row"><div class="cal-day">' + d + '</div>' + mealRow +
+        (recs.length ? UI.calAddMini() : '') + '</div>' +
         (imgs.length
           ? '<div class="cal-cover" data-carousel=\'' + JSON.stringify(imgs).replace(/'/g, '&#39;') + '\'>' +
           '<img data-path="' + U.escapeHtml(imgs[0].p) + '"/>' +
@@ -107,6 +108,13 @@ window.FoodView = (function () {
         const filterNow = mealFilterOf[dateStr] || '';
         const showRecs = filterNow ? recs.filter(function (r) { return mealSlotOf(r.meal) === filterNow; }) : recs;
         const presetMeal = filterNow ? ((MEAL_SLOTS.filter(function (p) { return p.slot === filterNow; })[0] || {}).name) : '';
+        const addBtn = e.target.closest('.cal-add-mini');
+        if (addBtn) {
+          // 「再记一条」（v1.2.7）：单日已有记录也能直接补录（此前点格只能进编辑器）
+          e.stopPropagation();
+          openEditor(dateStr, null, presetMeal);
+          return;
+        }
         const mealBtn = e.target.closest('[data-meal-slot]');
         if (mealBtn) {
           e.stopPropagation();
@@ -212,8 +220,12 @@ window.FoodView = (function () {
       ? db.categories.meal : ['早餐', '午餐', '晚餐', '加餐'];
     const tags = db.categories.foodTag || [];
     const isEdit = !!rec;
+    // 新建默认（v1.2.7）：菜系=中餐、品类=主食（分类库里存在才预置，用户可改）；
+    // 编辑既有记录不预置，其余行为不变
+    const DEF_CUISINE = cuisines.indexOf('中餐') >= 0 ? '中餐' : '';
+    const DEF_TYPE = types.indexOf('主食') >= 0 ? '主食' : '';
     rec = rec || {
-      id: U.uid(), date: dateStr, meal: presetMeal || '', foodCuisine: '', foodType: '', name: '', price: '',
+      id: U.uid(), date: dateStr, meal: presetMeal || '', foodCuisine: DEF_CUISINE, foodType: DEF_TYPE, name: '', price: '',
       tags: [], rating: 0, location: '', note: '', calories: '', fullness: '', images: []
     };
     // 菜系下拉兜底（甲1）：账单同步预填的「其他」等值若不在分类库里，也要能选中显示
@@ -248,7 +260,8 @@ window.FoodView = (function () {
         '<label><span class="f-label">价格 <span class="req-star"> *</span></span><input type="number" step="0.01" min="0" name="price" value="' + rec.price + '"></label>' +
         '<label><span class="f-label">菜名/描述</span><input name="name" value="' + U.escapeHtml(rec.name || '') + '"></label>' +
         // 甲10：评分/饱腹感 0~5、热量/价格 ≥0，输入约束 + validateFood 范围校验双保险
-        '<label><span class="f-label">评分（0-5）</span><input type="number" min="0" max="5" name="rating" value="' + (rec.rating || '') + '"></label>' +
+        // 0 星是有效评分：显示 0 而不是空（空=未评分，与 0 星语义不同，混同会丢评分）
+        '<label><span class="f-label">评分（0-5）</span><input type="number" min="0" max="5" name="rating" value="' + (rec.rating != null && rec.rating !== '' ? rec.rating : '') + '"></label>' +
         '<label><span class="f-label">热量 kcal</span><input type="number" min="0" name="calories" value="' + (rec.calories || '') + '"></label>' +
         '<label><span class="f-label">地点/店铺</span><input name="location" value="' + U.escapeHtml(rec.location || '') + '"></label>' +
         '<label><span class="f-label">饱腹感（0-5）</span><input type="number" min="0" max="5" name="fullness" value="' + (rec.fullness || '') + '"></label>' +
@@ -281,7 +294,8 @@ window.FoodView = (function () {
             meal: fd.get('meal') || '',
             price: fd.get('price') === '' ? '' : Number(fd.get('price')),
             name: (fd.get('name') || '').trim(),
-            rating: fd.get('rating') === '' ? 0 : Number(fd.get('rating')),
+            // 空评分存 undefined（未评分≠打 0 星）：0 星是有效评分，历史已存的 0 不回写（铁律）
+            rating: fd.get('rating') === '' ? undefined : Number(fd.get('rating')),
             calories: fd.get('calories') === '' ? '' : Number(fd.get('calories')),
             location: (fd.get('location') || '').trim(),
             fullness: fd.get('fullness') === '' ? '' : Number(fd.get('fullness')),
@@ -302,10 +316,13 @@ window.FoodView = (function () {
           if (!isEdit) {
             const priceEl = wrap.querySelector('[name=price]');
             const pv = priceEl ? priceEl.value : '';
-            // 空价格/金额 0 不显示勾选（0 元账单无意义）；填写正数价格才出现，默认勾选
+            // 空价格/金额 0 不显示勾选（0 元账单无意义）；填写正数价格才出现，默认勾选。
+            // 用户取消过勾选则保持取消（v1.2.7）：改价格不再强制回勾、防多记一笔账
+            const prevBox = box.querySelector('#food-sync-bill');
+            const userOn = prevBox ? prevBox.checked : true;
             const show = pv !== '' && !isNaN(Number(pv)) && Number(pv) > 0;
             box.innerHTML = show
-              ? '<label class="chip-check"><input type="checkbox" id="food-sync-bill" checked>' +
+              ? '<label class="chip-check"><input type="checkbox" id="food-sync-bill"' + (userOn ? ' checked' : '') + '>' +
               '<span>同时在钱袋记一笔消费账单（金额/日期取本表单，可稍后修改）</span></label>'
               : '';
             return;

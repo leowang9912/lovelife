@@ -196,6 +196,19 @@ window.Storage = (function () {
       drainSaveQueue();
     });
   }
+  /* 等保存队列排空（失败回滚前调用）：loadAll 的 GET 不经队列，若排队中的 POST 还没落盘，
+     回读到的是旧磁盘快照，随后旧内存态会把更新的磁盘数据覆盖（铁律：绝不覆盖新数据）。
+     排空后再回读即一致；带超时兜底防调用方挂死 */
+  function drainSaveQueueIdle(timeoutMs) {
+    const t0 = Date.now();
+    return new Promise(function (resolve) {
+      (function check() {
+        if (!saveSending && !saveQueue.length) return resolve();
+        if (Date.now() - t0 > (timeoutMs || 5000)) return resolve();
+        setTimeout(check, 20);
+      })();
+    });
+  }
 
   async function persist(scope, opts) {
     if (!db) return;
@@ -915,10 +928,16 @@ window.Storage = (function () {
             gid: gid, typeId: tkRec ? ticketBlockTypeId(tkRec.type) : 'other', note: def.name, location: def.location || '',
             todoId: defId, linkHabitId: '', habitSynced: true, source: 'manual'
           };
-          // 跨天逐日拆段（v1.2.6 拍板 9）：绝对起止统一口径，超 24h 多日行程拆 N 段同 gid
-          todoSpanParts(def, dateStr).forEach(function (seg) {
+          // 跨天逐日拆段（v1.2.6 拍板 9）：绝对起止统一口径，超 24h 多日行程拆 N 段同 gid。
+          // 尾段溯源（铁律）：≤24h 跨夜拆分对的尾段标 tailOf=头段 id（编辑按整块重建）；
+          // 超 24h 多日拆段各段独立，编辑/删除只作用本段、绝不误删其余日
+          const parts = todoSpanParts(def, dateStr);
+          const within24 = parts.length === 2 && hmMin(parts[1].end) <= hmMin(parts[0].start);
+          const segIds = parts.map(function () { return U.uid(); });
+          parts.forEach(function (seg, pi) {
             jobs.push(saveTimelineBlock(Object.assign({}, base, {
-              date: seg.date, start: seg.start, end: seg.end
+              id: segIds[pi], date: seg.date, start: seg.start, end: seg.end,
+              tailOf: (within24 && pi === 1) ? segIds[0] : ''
             })));
           });
         }
@@ -1034,6 +1053,9 @@ window.Storage = (function () {
           typeId: String(b.typeId || 'other'), note: String(b.note || ''),
           location: String(b.location || ''), todoId: String(b.todoId || ''),
           linkHabitId: String(b.linkHabitId || ''), habitSynced: !!b.habitSynced,
+          // tailOf：跨夜拆分尾段溯源（指向头段 id）——编辑/删除按整块作用于头段+尾段，
+          // 组内其余段（行程逐日拆段等）是独立记录，任何操作不得误删（铁律）
+          tailOf: String(b.tailOf || ''),
           source: b.source === 'timer' ? 'timer' : 'manual'
         };
       }) : [],
@@ -1085,6 +1107,7 @@ window.Storage = (function () {
       end: String(bl.end || '00:00'), typeId: String(bl.typeId || 'other'), note: String(bl.note || ''),
       location: String(bl.location || ''), todoId: String(bl.todoId || ''),
       linkHabitId: String(bl.linkHabitId || ''), habitSynced: !!bl.habitSynced,
+      tailOf: String(bl.tailOf || ''), // 跨夜拆分尾段溯源（见 normTimeline 注释）
       source: bl.source === 'timer' ? 'timer' : 'manual'
     };
     const i = tl.blocks.findIndex(function (x) { return x.id === rec.id; });
@@ -1139,7 +1162,7 @@ window.Storage = (function () {
       throw e;
     });
   }
-  /* 删整组（跨天拆分块共用 gid）：删除/编辑重建前调这个，防只删半条留孤儿 */
+  /* 删整组（跨天拆分块共用 gid）：撤销实例/整组回滚才用；单条编辑/删除走 removeTimelineRecord */
   function removeTimelineGroup(id) {
     const tl = timeline();
     const rec = tl.blocks.filter(function (x) { return x.id === id; })[0];
@@ -1147,6 +1170,38 @@ window.Storage = (function () {
     const ids = rec.gid
       ? tl.blocks.filter(function (x) { return x.gid === rec.gid; }).map(function (x) { return x.id; })
       : [id];
+    return ids.reduce(function (p, bid) {
+      return p.then(function () { return removeTimelineBlock(bid); });
+    }, Promise.resolve());
+  }
+  /* 旧数据跨夜拆分对判定（无 tailOf 溯源时兜底）：同 gid 恰 2 段、无 todoId、manual/timer、
+     头段 24:00 收尾 + 尾段次日 00:00 起、整块跨度≤24h（尾止≤头起）→ 两段是同一记录的拆分对。
+     行程逐日拆段（todoId/多段/跨度>24h）不满足此形，各段独立、绝不按对处理（铁律） */
+  function timelinePairMate(b) {
+    const tl = timeline();
+    if (!b || !b.gid || b.todoId) return null;
+    if (b.source !== 'manual' && b.source !== 'timer') return null;
+    const grp = (tl.blocks || []).filter(function (x) { return x.gid === b.gid; });
+    if (grp.length !== 2) return null;
+    const o = grp[0].id === b.id ? grp[1] : grp[0];
+    if (!o || o.todoId) return null;
+    if (o.source !== 'manual' && o.source !== 'timer') return null;
+    if (b.end === '24:00' && o.start === '00:00' && o.date === addDaysStr(b.date, 1) && hmMin(o.end) <= hmMin(b.start)) return o;
+    if (o.end === '24:00' && b.start === '00:00' && b.date === addDaysStr(o.date, 1) && hmMin(b.end) <= hmMin(o.start)) return o;
+    return null;
+  }
+  /* 删单条记录（段级，铁律：不误删兄弟段）：本体 + 其跨夜拆分尾段（tailOf 溯源 / 旧对兜底）。
+     组内其余段（多日行程逐日段等）原样保留 */
+  function removeTimelineRecord(id) {
+    const tl = timeline();
+    const rec = (tl.blocks || []).filter(function (x) { return x.id === id; })[0];
+    if (!rec) return Promise.resolve();
+    const ids = [rec.id];
+    (tl.blocks || []).forEach(function (x) {
+      if (x && x.tailOf === rec.id && x.id !== rec.id) ids.push(x.id);
+    });
+    const mate = timelinePairMate(rec);
+    if (mate && rec.end === '24:00' && mate.start === '00:00' && mate.date === addDaysStr(rec.date, 1)) ids.push(mate.id);
     return ids.reduce(function (p, bid) {
       return p.then(function () { return removeTimelineBlock(bid); });
     }, Promise.resolve());
@@ -1279,6 +1334,11 @@ window.Storage = (function () {
     if (tk.endTime) {
       due = tk.endTime;
       dueDate = tk.arriveDate || tk.date || U.todayStr();
+      // 跨零点修正（v1.2.7）：散场/到达时间不晚于开场（22:30→00:30）且到达日未跨天时，
+      // 按次日散场——否则物化块会被压成 1 分钟（eAbs<=sAbs 兜底）显示错误
+      if (dueDate <= (tk.date || U.todayStr()) && hmMin(due) <= hmMin(startHm)) {
+        dueDate = addDaysStr(tk.date || U.todayStr(), 1);
+      }
     } else {
       const m = /^(\d{1,2}):(\d{2})$/.exec(startHm);
       const mm = (Number(m[1]) * 60 + Number(m[2]) + 120);
@@ -1359,11 +1419,13 @@ window.Storage = (function () {
       let changed = false;
       if (rec.billId) {
         const bi = bills.findIndex(function (b) { return b.id === rec.billId; });
-        if (bi >= 0) { bills.splice(bi, 1); changed = true; }
+        // 转报销删账单前回滚余额（与 removeBill 同口径）：账单补过账户时余额已随 saveBill 增减，
+        // 直接 splice 会让账户余额错账（铁律：不产生错数据）
+        if (bi >= 0) { applyBillToBalance(bills[bi], -1); bills.splice(bi, 1); changed = true; }
         rec.billId = '';
       }
       const ex = bills.filter(function (b) { return b.ticketId === rec.id; })[0];
-      if (ex) { bills.splice(bills.indexOf(ex), 1); changed = true; }
+      if (ex) { applyBillToBalance(ex, -1); bills.splice(bills.indexOf(ex), 1); changed = true; }
       return changed ? persist('wallet') : Promise.resolve();
     }
     if (rec.billId) {
@@ -1548,6 +1610,9 @@ window.Storage = (function () {
       // syncOff（解除关联/删过同步记录的记忆）随账单本体继承：
       // 编辑表单重建 rec 时可能丢该字段，漏继承会让同步"自动复活"（口径禁止）
       if (!bill.syncOff && db.wallet.bills[idx].syncOff) bill.syncOff = true;
+      // ticketId 同理继承（v135 稽核修复）：编辑表单重建 rec 丢 ticketId 后，
+      // 删账单不解绑票据、下次存票会复活出重复账单（金额双计）
+      if (!bill.ticketId && db.wallet.bills[idx].ticketId) bill.ticketId = db.wallet.bills[idx].ticketId;
       db.wallet.bills[idx] = bill;
     } else {
       bill.createdAt = bill.createdAt || new Date().toISOString();
@@ -1607,18 +1672,24 @@ window.Storage = (function () {
     const isMeal = bill.syncOff ? null : MEAL_BY_CAT[bill.subCatId || bill.catId];
     // 二手回血：「二手闲置」收入按名称关联合品，自动回填售出价/售出日（回血率计算链路现成）
     // 同名多个词条时跳过（P2-10）：唯一命中才回填，防误改别件的状态/售出价
-    if (bill.type === 'income' && (bill.subCatId === 'w_in_resale' || bill.catId === 'w_in_resale')) {
+    // syncOff 守卫（v135 稽核修复）：用户解除过关联的账单不再触发自动回填/改状态
+    if (bill.type === 'income' && (bill.subCatId === 'w_in_resale' || bill.catId === 'w_in_resale') && !bill.syncOff) {
       const nm = billSyncName(bill);
       const hits = (db.items || []).filter(function (i) { return i.name === nm; });
       if (hits.length === 1) {
         const soldItem = hits[0];
-        soldItem.soldPrice = Number(bill.amount) || soldItem.soldPrice;
-        soldItem.soldDate = bill.date;
-        soldItem.status = 'sold';
-        soldItem.taxonomy = 2;
         soldItem.linkedBillIds = soldItem.linkedBillIds || [];
         if (soldItem.linkedBillIds.indexOf(bill.id) < 0) soldItem.linkedBillIds.push(bill.id);
         bill.itemId = soldItem.id;
+        // 物品状态保护（铁律）：编辑既有账单只在物品仍处同步态（未填/已售）时跟随回填；
+        // 用户手工改过状态（如恢复在用）则只补关联、不覆盖状态/售出价
+        const canFill = idx < 0 || !soldItem.status || soldItem.status === 'sold';
+        if (canFill) {
+          soldItem.soldPrice = Number(bill.amount) || soldItem.soldPrice;
+          soldItem.soldDate = bill.date;
+          soldItem.status = 'sold';
+          soldItem.taxonomy = 2;
+        }
       } else if (hits.length > 1) {
         console.warn('[lovelife] 二手回血：同名词条 ' + hits.length + ' 个，跳过售出回填以免误改', nm);
       }
@@ -1661,9 +1732,11 @@ window.Storage = (function () {
     const prev = idx >= 0 ? JSON.parse(JSON.stringify(db.wallet.bills[idx])) : null;
     _applyBillMemory(bill, prev, idx);
     return _persistWalletAll().catch(function (err) {
-      // 持久化失败 → 从盘整体重载回滚全部内存副作用（词条/美食/余额/账单都可能被改过，
-      // 逐项手撤必然漏；磁盘是未成功的旧态，重载即一致），再把错误抛回给调用方 toast
-      return loadAll().catch(function () {}).then(function () { throw err; });
+      // 持久化失败 → 等队列排空后从盘整体重载回滚全部内存副作用（词条/美食/余额/账单都可能被改过，
+      // 逐项手撤必然漏；磁盘是未成功的旧态，重载即一致），再把错误抛回给调用方 toast。
+      // drainSaveQueueIdle：排队中的兄弟域 POST 落盘后再回读，防止旧快照覆盖新数据（铁律）
+      return drainSaveQueueIdle().then(function () { return loadAll().catch(function () {}); })
+        .then(function () { throw err; });
     });
   }
 
@@ -1672,11 +1745,14 @@ window.Storage = (function () {
     (list || []).forEach(function (bill) {
       if (!bill.id) bill.id = U.uid();
       const idx = db.wallet.bills.findIndex(function (b) { return b.id === bill.id; });
-      _applyBillMemory(bill, idx >= 0 ? db.wallet.bills[idx] : null, idx);
+      // prev 深拷贝（与 saveBill 同口径）：传活引用会被就地改写，回滚余额算错
+      const prev = idx >= 0 ? JSON.parse(JSON.stringify(db.wallet.bills[idx])) : null;
+      _applyBillMemory(bill, prev, idx);
     });
     return _persistWalletAll().catch(function (err) {
-      // 失败同样整体重载回滚（批次 billIds 由调用方先记录全量，失败也可追溯/整批撤销）
-      return loadAll().catch(function () {}).then(function () { throw err; });
+      // 失败同样等队列排空后整体重载回滚（批次 billIds 由调用方先记录全量，失败也可追溯/整批撤销）
+      return drainSaveQueueIdle().then(function () { return loadAll().catch(function () {}); })
+        .then(function () { throw err; });
     });
   }
 
@@ -2270,7 +2346,12 @@ window.Storage = (function () {
     db.wallet.balances = kept;
     if (legacy) warnings.push('有 ' + legacy + ' 条旧余额记录未关联账户（多账户无法自动归属，已保留原样）');
     if (warnings.length) notifyWarnings(warnings);
-    return Promise.all([persist('items'), persist('food'), persist('wallet')]).then(function () {
+    // outfits/events/settings 一并落盘（v135 稽核修复）：cleanRefs 对这三域的悬空引用
+    // 此前只改内存不落盘，重启后修复全部回潮
+    return Promise.all([
+      persist('items'), persist('food'), persist('wallet'),
+      persist('outfits'), persist('events'), persist('settings')
+    ]).then(function () {
       return { fixed: fixed, warnings: warnings };
     });
   }
@@ -2407,6 +2488,10 @@ window.Storage = (function () {
       bills: [], accounts: [], cats: M.defaultWalletCats(), tags: [], imports: [],
       balances: [], syncMap: db.wallet && db.wallet.syncMap, catsVersion: 2
     };
+    // 票据与时间日历一并清空（v135 稽核修复）：确认框承诺"全部记录清空"，
+    // 此前这两域残留旧数据（含指向已删待办/习惯的块）——与承诺不符
+    db.tickets = { items: [], types: [] };
+    db.timeline = { blocks: [], points: [], types: [], timer: null };
     // allowEmpty：清空是显式意图——否则 serve 空覆盖保护会 409 拒绝 todos 清空，
     // 变成"其他域已清、待办还在"的半清空状态
     return persist(null, { allowEmpty: true });
@@ -2438,6 +2523,7 @@ window.Storage = (function () {
     timeline: timeline, normTimeline: normTimeline, TIMELINE_DEFAULT_TYPES: TIMELINE_DEFAULT_TYPES,
     saveTimelineBlock: saveTimelineBlock, removeTimelineBlock: removeTimelineBlock,
     removeTimelineGroup: removeTimelineGroup,
+    removeTimelineRecord: removeTimelineRecord, timelinePairMate: timelinePairMate,
     saveTimelinePoint: saveTimelinePoint, removeTimelinePoint: removeTimelinePoint,
     setTimelineTimer: setTimelineTimer,
     saveTimelineType: saveTimelineType, removeTimelineType: removeTimelineType,

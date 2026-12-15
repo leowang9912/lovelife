@@ -269,7 +269,7 @@ window.TimelineView = (function () {
             (short ? '' : '<div class="tl-b-s">' + U.escapeHtml(it.rec.start) + ' - ' + U.escapeHtml(it.rec.endLabel != null ? it.rec.endLabel : it.rec.end) +
               (it.rec.location ? ' · ' + U.escapeHtml(it.rec.location) : '') + '</div>') +
             '<div class="tl-b-ops op-host"><span class="op-float">' +
-            '<button type="button" class="home-tool-btn" data-tl-plan-del="' + U.escapeHtml(it.rec.def.id) + '" data-date="' + U.escapeHtml(it.rec.instDate || ds) + '" title="删除该待办">' + UI.icon('x', 12) + '</button>' +
+            '<button type="button" class="home-tool-btn" data-tl-plan-del="' + U.escapeHtml(it.rec.def.id) + '" data-date="' + U.escapeHtml(it.rec.instDate || ds) + '" title="跳过今天（计划段保留）">' + UI.icon('x', 12) + '</button>' +
             '<button type="button" class="home-tool-btn" data-tl-plan-done="' + U.escapeHtml(it.rec.def.id) + '" data-date="' + U.escapeHtml(it.rec.instDate || ds) + '" title="完成（转为时间记录）">' + UI.icon('check', 12) + '</button>' +
             '</span></div></div>';
           return;
@@ -623,9 +623,39 @@ window.TimelineView = (function () {
       return '<option value="' + U.escapeHtml(t.id) + '"' + (sel === t.id ? ' selected' : '') + '>' + U.escapeHtml(t.name) + '</option>';
     }).join('');
   }
+  /* 编辑目标归一（铁律：不丢用户数据）：跨夜对合并成整块编辑。
+     · 溯源尾段（tailOf）→ 以头段为编辑目标、止取尾段
+     · 旧数据拆分对（S.timelinePairMate 兜底）→ 同上
+     · 独立段（多日行程逐日段/单段）→ 就地编辑本段，兄弟段绝不触碰 */
+  function resolveEditTarget(b) {
+    if (!b) return { orig: null, end: '' };
+    let head = b, end = b.end;
+    if (b.tailOf) {
+      const h = findBlock(b.tailOf);
+      if (h) { head = h; end = b.end; }
+    }
+    const ownedTail = (S.timeline().blocks || []).filter(function (x) {
+      return x && x.tailOf && x.tailOf === head.id && x.id !== head.id;
+    })[0];
+    if (ownedTail) {
+      end = ownedTail.end; // 头段视角：合并表单止取尾段（跨夜语义）
+    } else {
+      const mate = S.timelinePairMate(head);
+      if (mate) {
+        const headIsHead = head.end === '24:00' && mate.start === '00:00' && mate.date === addDays(head.date, 1);
+        const mateIsHead = mate.end === '24:00' && head.start === '00:00' && head.date === addDays(mate.date, 1);
+        if (headIsHead) end = mate.end;
+        else if (mateIsHead) { end = head.end; head = mate; }
+      }
+    }
+    return { orig: head, end: end };
+  }
+
   function openBlockEditor(opts) {
     opts = opts || {};
-    const b = opts.block || null;
+    const tgt = resolveEditTarget(opts.block || null);
+    const b = tgt.orig; // 表单/按钮基准：合并后的整块（独立段即本段）
+    const endVal = b ? (tgt.end || b.end) : (opts.end || '10:00');
     UI.modal({
       title: b ? '编辑时间记录' : '添加时间记录', width: 460, formGuard: true,
       bodyHTML: '<div class="form-grid">' +
@@ -636,7 +666,7 @@ window.TimelineView = (function () {
         '<label><span class="f-label">开始 <span class="req-star">*</span></span>' +
         timeInputHTML('tl-start', b ? b.start : (opts.start || '09:00')) + '</label>' +
         '<label><span class="f-label">结束 <span class="req-star">*</span></span>' +
-        timeInputHTML('tl-end', b ? b.end : (opts.end || '10:00')) + '</label>' +
+        timeInputHTML('tl-end', endVal) + '</label>' +
         '<label class="f-full"><span class="f-label">备注</span><input id="tl-note" value="' + U.escapeHtml(b ? b.note : (opts.note || '')) + '" placeholder="可选"></label>' +
         '<label class="f-full"><span class="f-label">地点（可选）</span><input id="tl-loc" value="' + U.escapeHtml(b ? (b.location || '') : (opts.location || '')) + '" placeholder="如：公司 / 医院"></label>' +
         '<label class="f-full"><span class="f-label">关联习惯（保存即打卡 +1，可改/不绑）</span>' +
@@ -686,7 +716,11 @@ window.TimelineView = (function () {
             const undo = (inst && S.todoDef(inst.defId))
               ? S.setTodoDone(inst.defId, inst.date, '')
               : Promise.resolve();
-            undo.then(function () { return S.removeTimelineGroup(b.id); }).then(function () {
+            undo.then(function () {
+              // 待办物化：撤销完成已删整实例物化块，再按组收尾；
+              // 非待办：段级删除（本体+跨夜拆分尾段），组内兄弟段保留（铁律）
+              return inst ? S.removeTimelineGroup(b.id) : S.removeTimelineRecord(b.id);
+            }).then(function () {
               close();
               UI.toast('已删除', 'success');
               setTimeout(function () { renderWeek('keep'); }, 60);
@@ -742,7 +776,7 @@ window.TimelineView = (function () {
           const note = w.querySelector('#tl-note').value.trim();
           const location = w.querySelector('#tl-loc') ? w.querySelector('#tl-loc').value.trim() : '';
           const linkHabitId = w.querySelector('#tl-habit').value;
-          const delJob = b ? S.removeTimelineGroup(b.id) : Promise.resolve();
+          const delJob = b ? S.removeTimelineRecord(b.id) : Promise.resolve();
           const tname2 = (w.querySelector('#tl-todo-name') ? w.querySelector('#tl-todo-name').value.trim() : '') || note || '时间段待办';
           delJob.then(function () {
             return S.saveTodoDef({
@@ -763,38 +797,44 @@ window.TimelineView = (function () {
     });
   }
 
-  /* 跨天自动拆分：end<=start 视为过夜；同组共用 gid（删除/编辑整组）。
-     习惯联动只记在第一段（防跨天两段各 +1）；第二段 linkHabitId 留空 */
+  /* 跨天自动拆分：end<=start 视为过夜；同组共用 gid。
+     铁律（段级替换）：编辑只删「本段 + 其跨夜拆分尾段（tailOf 溯源/旧对兜底）」后重建，
+     组内其余段（多日行程逐日段等独立记录）原样保留、绝不整组删除。
+     尾段标 tailOf=头段 id（编辑/删除按整块作用）；习惯联动只记在第一段（防跨天两段各 +1） */
   function saveSplitBlocks(orig, date, start, end, typeId, note, linkHabitId, source, location) {
     const s = parseHM(start), e = parseHM(end);
     const src = (orig && orig.source) || source || 'manual';
     const gid = (orig && orig.gid) || U.uid();
-    // 编辑已有组：先清掉组内其他段（第一段随后就地更新，habitSynced 传续防重复计）
-    const pre = orig && orig.gid
-      ? S.removeTimelineGroup(orig.id)
+    const todoId = String((orig && orig.todoId) || '');
+    const pre = orig && orig.id
+      ? S.removeTimelineRecord(orig.id)
       : Promise.resolve();
     if (e > s) {
       return pre.then(function () {
         return S.saveTimelineBlock(Object.assign({}, orig && orig.id ? orig : {}, {
-          id: orig && orig.id ? orig.id : U.uid(), gid: gid, date: date, start: fmtHM(s), end: fmtHM(e),
+          id: orig && orig.id ? orig.id : U.uid(), gid: gid, tailOf: '', date: date, start: fmtHM(s), end: fmtHM(e),
           typeId: typeId, note: note, location: location || (orig && orig.location) || '', linkHabitId: linkHabitId,
-          habitSynced: false, // pre 删组已回退联动，重建重新计（-1 后 +1 对称）
+          habitSynced: false, // pre 删本段已回退联动，重建重新计（-1 后 +1 对称）
+          todoId: todoId,
           source: src
         }));
       });
     }
+    const headId = (orig && orig.id) ? orig.id : U.uid();
     const parts = [
-      { date: date, start: fmtHM(s), end: '24:00', link: linkHabitId },
-      { date: addDays(date, 1), start: '00:00', end: fmtHM(e), link: '' } // 同组第二段不重复联动
+      { date: date, start: fmtHM(s), end: '24:00', link: linkHabitId, tailOf: '' },
+      { date: addDays(date, 1), start: '00:00', end: fmtHM(e), link: '', tailOf: headId } // 同组第二段不重复联动
     ];
     return pre.then(function () {
       return parts.reduce(function (p, part, i) {
         return p.then(function () {
           return S.saveTimelineBlock(Object.assign({}, (i === 0 && orig && orig.id) ? orig : {}, {
-            id: (i === 0 && orig && orig.id) ? orig.id : U.uid(),
-            gid: gid, date: part.date, start: part.start, end: part.end, typeId: typeId, note: note,
+            id: i === 0 ? headId : U.uid(),
+            gid: gid, tailOf: part.tailOf, date: part.date, start: part.start, end: part.end,
+            typeId: typeId, note: note,
             location: location || (orig && orig.location) || '', linkHabitId: part.link,
             habitSynced: false, // 组内只有第一段带 linkHabitId，重建对称计一次
+            todoId: todoId,
             source: src
           }));
         });
@@ -917,15 +957,19 @@ window.TimelineView = (function () {
     let remain = totalMin;
     const chain = [];
     const created = [];
+    let segIdx = 0;
     while (remain > 0) {
-      (function (date, from, len) {
+      (function (date, from, len, idx) {
         chain.push(function () {
           return S.saveTimelineBlock({
             gid: gid, date: date, start: fmtHM(from), end: fmtHM(from + len),
-            typeId: typeId, note: note, location: '', linkHabitId: '', habitSynced: false, source: 'timer'
+            typeId: typeId, note: note, location: '', linkHabitId: '', habitSynced: false, source: 'timer',
+            // 跨夜对溯源（铁律）：≤24h 跨夜的第二段标 tailOf=首段 id（编辑按整块重建）；
+            // 超 24h 多段各段独立，编辑只作用本段
+            tailOf: (idx === 1 && chain.length === 2 && totalMin <= 24 * 60) ? created[0] : ''
           }).then(function (rec) { created.push(rec.id); return rec; });
         });
-      })(segDate, segStart, Math.min(remain, 24 * 60 - segStart));
+      })(segDate, segStart, Math.min(remain, 24 * 60 - segStart), segIdx++);
       remain -= Math.min(remain, 24 * 60 - segStart);
       segDate = addDays(segDate, 1);
       segStart = 0;
