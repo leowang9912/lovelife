@@ -566,6 +566,8 @@ window.TicketsView = (function () {
       bodyHTML: '<div id="tt-list"></div>' +
         '<div class="tm-new-row"><input id="tt-new-name" placeholder="新类型名" style="flex:1">' +
         '<button type="button" class="btn btn-primary btn-sm" data-x="add">添加</button></div>' +
+        '<div class="btn-row" style="margin-top:6px">' +
+        '<button type="button" class="btn btn-ghost btn-sm" data-x="restore" title="找回被删除/缺失的内置票种（火车票、景点门票等）">恢复预设类型</button></div>' +
         '<p class="muted small">自定义类型只有通用字段（无专属区）；账单分类默认「其他支出」。</p>',
       footerHTML: '<div class="flex1"></div><button type="button" class="btn btn-primary" data-x="c">完成</button>',
       onMount: function (w, close) {
@@ -602,6 +604,20 @@ window.TicketsView = (function () {
           if (!t) return;
           t.name = row.querySelector('.tm-name').value.trim() || t.name;
           S.saveTickets();
+        });
+        // 恢复预设（v1.2.9）：旧账号类型表缺新预设（如景点门票）、或误删内置票种时一键找回
+        w.querySelector('[data-x=restore]').addEventListener('click', function () {
+          const tk = S.tickets();
+          tk.types = tk.types || [];
+          const have = {};
+          tk.types.forEach(function (t) { if (t) have[t.id] = 1; });
+          const missing = (S.TICKET_TYPES || []).filter(function (t) { return !have[t.id]; });
+          if (!missing.length) { UI.toast('预设类型已齐全', 'info'); return; }
+          missing.forEach(function (t) { tk.types.push(Object.assign({}, t)); });
+          S.saveTickets().then(function () {
+            paint();
+            UI.toast('已恢复 ' + missing.length + ' 个预设类型', 'success');
+          });
         });
         w.querySelector('[data-x=add]').addEventListener('click', function () {
           const name = w.querySelector('#tt-new-name').value.trim();

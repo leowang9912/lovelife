@@ -75,7 +75,7 @@ PORT = 8765
 # 服务端构建版本（release.py 发版时与 version.json 同步）。
 # 与 version.json 不一致 = 更新只换了 exe 没换 version.json（反之亦然），
 # 设置页据此提示"更新未完整落地"。
-SERVER_BUILD = "1.2.7"
+SERVER_BUILD = "1.2.8"
 
 _lock = threading.Lock()
 
@@ -1637,7 +1637,8 @@ class Handler(BaseHTTPRequestHandler):
             "if ($h -ne [IntPtr]::Zero) { $t::PostMessage($h, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null }" % close_title
         )
         subprocess.Popen(["powershell", "-NoProfile", "-Command", ps_close],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, shell=False)
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, shell=False,
+                         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         if mode == "widget":
             subprocess.Popen([chrome, "--app=http://127.0.0.1:8765/widget.html",
                               "--window-size=320,430", "--window-position=1240,80"],
@@ -1652,7 +1653,8 @@ class Handler(BaseHTTPRequestHandler):
                 "if ($h -ne [IntPtr]::Zero) { $t::SetWindowPos($h, [IntPtr](-1), 0,0,0,0, 3) | Out-Null }"
             )
             subprocess.Popen(["powershell", "-NoProfile", "-Command", ps_top],
-                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, shell=False)
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, shell=False,
+                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
         else:
             # 主窗尺寸记忆（默认 1480x940，与 lovelife.bat 同款）
             ww, wh = "1480", "940"
@@ -2731,15 +2733,16 @@ def _verify_zip(data):
         return False
 
 
-def _updater_cmd_lines():
-    """updater.cmd 内容（纯函数，便于测试断言）：替换文件 → 关旧开新（走 bat 标准入口）→ 自删除。
+def _updater_cmd_lines(new_ver=""):
+    """updater.cmd 内容（纯函数，便于测试断言）：替换文件 → 静默重启服务 → 自删除。
 
-    更新完成后的重启（v1.1.7 完全关闭旧软件重新打开）：
-    - taskkill + WAITDEAD 等旧进程真死再替换（残留进程占文件是更新失败帮凶）
-    - exe 替换重试 3 次（防旧进程占用导致拷不进、启动旧 exe）；清残留 _MEI 解压目录
-    - 重启交给 lovelife.bat 标准入口（完整性检查/杀僵尸重试/开新窗都在 bat，与手动
-      双击同一条链路）。updater 不再自行拉 exe——自行 RESTART 是 Fatal error 弹窗
-      叠罗汉的主源（v1.1.6 更新后 5 连弹事故）；旧窗口由前端检测到新版后自关"""
+    v1.2.8 弹窗治理（"更新后弹窗多 + 要手动重启"长年问题）：
+    - 静默重启：call lovelife.bat --update 继承本脚本的隐藏控制台（CREATE_NO_WINDOW 拉起），
+      全程零弹窗；--update 模式下 bat 不开新浏览器窗、报错不 pause 挂住
+    - 原地刷新：旧应用窗不关不新开，服务回来后前端自动刷新（updater.js waitRestart）
+    - update-done.json 在**文件替换成功后**才落定（先前置写入会"装失败也报完成"）；
+      仍走 bat 标准入口（清 _MEI/杀僵尸重试/端口校验），updater 不自行拉 exe
+      （自行 RESTART 是 Fatal error 弹窗叠罗汉的主源，v1.1.6 五连弹事故）"""
     return [
         "@echo off",
         "setlocal",
@@ -2773,15 +2776,16 @@ def _updater_cmd_lines():
         r'if exist "update-staging\CHANGELOG.md" copy /y "update-staging\CHANGELOG.md" "CHANGELOG.md" >nul',
         r'if exist "update-staging\LICENSE" copy /y "update-staging\LICENSE" "LICENSE" >nul',
         r'for %%f in ("update-staging\*.txt") do copy /y "%%f" "%%~nxf" >nul',
+        # 完成标记：替换全部成功才落定（pending 由 serve 端预写、此处 rename）——
+        # 先写后装会让"复制失败"也谎报更新完成（v1.2.8 修正）
+        r'if exist "%~dp0update-done.pending.json" move /y "%~dp0update-done.pending.json" "%~dp0update-done.json" >nul',
         'rmdir /s /q "update-staging" >nul 2>&1',
         'if not exist "runtime" mkdir "runtime"',
         # 清残留解压目录（残留被杀软锁住会导致新解压创建失败/加载坏文件）
         r'for /d %%d in ("%~dp0runtime\_MEI*") do rd /s /q "%%d" >nul 2>&1',
-        # v1.1.7 完全关闭旧软件后重新打开：重启交给 lovelife.bat 标准入口
-        # （完整性检查/杀僵尸重试/开新窗都在 bat，与手动双击同一条链路）。
-        # updater 不再自行拉 exe——自行 RESTART 是 Fatal error 弹窗叠罗汉的主源
-        # （v1.1.6 更新后 5 连弹事故）；旧窗口由前端检测到新版后自关
-        'start "" "%~dp0lovelife.bat"',
+        # v1.2.8 静默重启：call 进同一隐藏控制台（updater.cmd 由 CREATE_NO_WINDOW 拉起），
+        # bat --update 模式不开浏览器窗（旧窗原地刷新）、报错不 pause 挂住隐藏进程
+        'call "%~dp0lovelife.bat" --update',
         'ping -n 3 127.0.0.1 >nul',
         'del /q "%~f0"',
     ]
@@ -2832,8 +2836,8 @@ def _stage_and_install(data):
             UPDATE_STATE.update(state="failed", phase="", error=str(e))
         return False
 
-    bat_lines = _updater_cmd_lines()
-    # 更新完成标记：装完重启后 /api/update/status 仍能报告 done，前端据此自动刷新（v1.0.7）
+    # 更新完成标记（v1.2.8 时序修正）：先写 pending，updater.cmd 在文件替换全部成功后
+    # rename 落定 update-done.json——此前安装前就落 done，复制失败也谎报"更新完成"
     new_ver = ""
     try:
         with open(os.path.join(staging, "version.json"), "r", encoding="utf-8") as f:
@@ -2841,10 +2845,11 @@ def _stage_and_install(data):
     except (OSError, ValueError):
         pass
     try:
-        with open(os.path.join(ROOT, "update-done.json"), "w", encoding="utf-8") as f:
+        with open(os.path.join(ROOT, "update-done.pending.json"), "w", encoding="utf-8") as f:
             json.dump({"version": new_ver, "time": time.time()}, f)
     except OSError:
         pass
+    bat_lines = _updater_cmd_lines(new_ver)
 
     updater = os.path.join(ROOT, "updater.cmd")
     with open(updater, "w", encoding="ascii", newline="") as f:

@@ -41,11 +41,11 @@ async function main() {
   await waitFor(function () { return doc.querySelector('[data-nav]'); }, { label: '主导航渲染' });
   const navIds = Array.from(doc.querySelectorAll('[data-nav]')).map(n => n.getAttribute('data-nav'));
   if (navIds[0] !== 'home') throw new Error('我的主页应为导航第一个: ' + navIds[0]);
-  if (doc.body.textContent.indexOf('记一笔账') < 0) throw new Error('主页未渲染（缺记一笔账按钮）');
+  if (doc.body.textContent.indexOf('记笔账') < 0) throw new Error('主页未渲染（缺记笔账按钮）');
   console.log('PASS ' + cur);
 
   // 2 四大快捷按钮齐全（各颜色大按钮）
-  cur = '2. 四大快捷按钮（记数码/记衣服/记美妆/记一笔账）';
+  cur = '2. 快捷按钮文案统一 3 字（记数码/记衣服/记美妆/记笔账）';
   await waitFor(function () { return doc.getElementById('hq-bill'); }, { label: '快捷按钮渲染' });
   ['hq-digital', 'hq-clothing', 'hq-life', 'hq-bill'].forEach(function (id) {
     const el = doc.getElementById(id);
@@ -82,8 +82,8 @@ async function main() {
   modal = await waitFor(function () {
     const m = lastModal(doc);
     return m && m.querySelector('#yw-amt') ? m : null;
-  }, { label: '记一笔账按钮未打开记账弹窗' });
-  if (!modal || !modal.querySelector('#yw-amt')) throw new Error('记一笔账按钮未打开记账弹窗');
+  }, { label: '记笔账按钮未打开记账弹窗' });
+  if (!modal || !modal.querySelector('#yw-amt')) throw new Error('记笔账按钮未打开记账弹窗');
   modal.querySelector('.modal-close').click();
   await waitFor(function () { return !doc.body.contains(modal); }, { label: '记账弹窗关闭' });
   console.log('PASS ' + cur);

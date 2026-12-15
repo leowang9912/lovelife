@@ -541,12 +541,14 @@ window.Models = (function () {
       const k = i.kind === 'device' || i.kind === 'game' ? 'digital' : i.kind;
       if (catSpend[k] !== undefined) catSpend[k] += Number(i.purchasePrice) || 0;
     });
-    catSpend.food = foodStats(db).monthSpend;
+    // v1.2.9 性能：foodStats 原三连调合并为一次（同一 db 内是纯函数，结果一致）
+    const fstat = foodStats(db);
+    catSpend.food = fstat.monthSpend;
 
     // 估值趋势（近 12 月账面估值简化：当前值 + 未过折旧部分）
     const wstat = walletStats(db);
     // 综合花费（合并口径）：账单支出 + 物品购入 + 美食 − 已关联物品的账单（防重复计）
-    const combinedMonthSpend = wstat.monthExpense + monthSpend + (foodStats(db).monthSpend || 0) - wstat.monthLinkedExpense;
+    const combinedMonthSpend = wstat.monthExpense + monthSpend + (fstat.monthSpend || 0) - wstat.monthLinkedExpense;
     return {
       items: list,
       counts: { all: list.length, device: devices.length, game: games.length, clothing: clothes.length, life: lifes.length },
@@ -556,7 +558,7 @@ window.Models = (function () {
       cpwList: cpwList, lifeUseList: lifeUseList,
       dailyCostTotal: sum(active, function (i) { return ownInvested(db, i) / i.cost.heldDays; }),
       expiry: expiryList(db, now), empties: emptyList(db),
-      food: foodStats(db), catSpend: catSpend,
+      food: fstat, catSpend: catSpend,
       wallet: wstat, combinedMonthSpend: combinedMonthSpend
     };
   }

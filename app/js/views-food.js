@@ -66,7 +66,7 @@ window.FoodView = (function () {
 
     root.innerHTML =
       '<div class="page-head"><h2>美食日历</h2><div class="page-actions cal-jump">' +
-      '<select id="food-year">' + [calYear - 3, calYear - 2, calYear - 1, calYear, calYear + 1, calYear + 2, calYear + 3].map(function (y) {
+      '<select id="food-year">' + [-10, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(function (dy) { return calYear + dy; }).map(function (y) {
         return '<option value="' + y + '"' + (y === calYear ? ' selected' : '') + '>' + y + ' 年</option>';
       }).join('') + '</select>' +
       '<select id="food-month">' + Array.from({ length: 12 }, function (_, i) {
