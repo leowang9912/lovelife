@@ -707,18 +707,24 @@ window.Views = (function () {
       : failText;
     // 「数据刷新」收进刷新按钮悬停提示（拍板）
     const refreshTip = (range && range.fetchedAt ? '数据刷新：' + U.escapeHtml(range.fetchedAt) + ' · ' : '') + '点击重新获取天气';
+    // v1.2.9 易用性：失败态按钮带文字（纯图标可发现性差）；正常态保持紧凑图标
+    const isFail = !range;
     const wxCompact = '<div class="wx-compact">' +
       '<span class="wx-ic">' + UI.iconOrEmoji(range ? (range.icon || 'cloud') : 'cloud', 22) + '</span>' +
       '<span class="wx-temp">' + rangeText + '</span>' +
       '<span class="wx-desc">' + U.escapeHtml(wxDesc) + '</span>' +
-      '<button type="button" class="home-tool-btn" id="w-refresh" title="' + refreshTip + '">' + UI.icon('refresh-cw', 14) + '</button>' +
-      '<button type="button" class="home-tool-btn" id="w-relocate" title="清除定位缓存并重新定位">' + UI.icon('map-pin', 14) + '</button>' +
-      '<button type="button" class="home-tool-btn" id="w-manual" title="手动填入温度区间">' + UI.icon('pencil-line', 14) + '</button>' +
+      '<button type="button" class="home-tool-btn' + (isFail ? ' has-label' : '') + '" id="w-refresh" title="' + refreshTip + '">' + UI.icon('refresh-cw', 14) + (isFail ? ' 重试' : '') + '</button>' +
+      '<button type="button" class="home-tool-btn' + (isFail ? ' has-label' : '') + '" id="w-relocate" title="清除定位缓存并重新定位">' + UI.icon('map-pin', 14) + (isFail ? ' 重定位' : '') + '</button>' +
+      '<button type="button" class="home-tool-btn' + (isFail ? ' has-label' : '') + '" id="w-manual" title="手动填入温度区间">' + UI.icon('pencil-line', 14) + (isFail ? ' 手动温度' : '') + '</button>' +
       '</div>';
 
     const recHTML = (rec.outfits.length || rec.combos.length)
       ? rec.outfits.map(outfitCard).join('') + rec.combos.map(comboCard).join('')
-      : '<p class="muted small">暂无匹配的推荐——多打卡积累穿搭，或给组合设好适配温度/季节</p>';
+      : '<p class="muted small">暂无匹配的推荐——多打卡积累穿搭，或给组合设好适配温度/季节</p>' +
+      // v1.2.9：空态给直达入口，不再只留一句话
+      '<div class="btn-row" style="margin-top:6px">' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-eg-go="outfits">去穿搭日历打卡</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-eg-go="clothing">去衣橱设组合</button></div>';
 
     card.innerHTML = '<div class="panel-head">' +
       UI.icon('shirt', 16) + '<span class="card-title">穿搭推荐</span>' + segDay +
@@ -781,6 +787,14 @@ window.Views = (function () {
         UI.toast('定位失败，请允许定位或手动填温度', 'error');
         renderOutfitRec(card);
       }
+    });
+
+    // v1.2.9 空态直达入口（去打卡 / 去设组合）
+    card.querySelectorAll('[data-eg-go]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const g = b.getAttribute('data-eg-go');
+        if (window.App && window.App.go) window.App.go(g);
+      });
     });
 
     const manBtn = card.querySelector('#w-manual');

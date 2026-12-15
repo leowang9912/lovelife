@@ -96,7 +96,7 @@ case(5, "DLL 释放目录(runtime) + 更新重启走 bat 标准入口(防弹窗�
 build = io.open(r"D:\lovelife\build_exe.py", encoding="utf-8").read()
 assert "--runtime-tmpdir" in build, "build_exe.py 必须指定 runtime 释放目录（离开 %TEMP%）"
 srv = io.open(r"D:\lovelife\app\serve.py", encoding="utf-8").read()
-assert 'start "" "%~dp0lovelife.bat"' in srv, "updater 重启必须调 lovelife.bat 标准入口"
+assert 'call "%~dp0lovelife.bat" --update' in srv, "updater 重启必须 call lovelife.bat --update（v1.2.8 隐藏控制台零弹窗）"
 assert 'start "" "%~dp0lovelife-server.exe"' not in srv, \
     "updater 不得自行拉 exe（Fatal error 弹窗叠罗汉源头）"
 assert ':RESTART' not in srv and ':RPOLL' not in srv, "自行重启/轮询逻辑应已删除（启动归 bat）"

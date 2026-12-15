@@ -69,7 +69,7 @@ window.HomeView = (function () {
       homeQuick('hq-digital', 'gamepad-2', '记数码', '#0071e3') +
       homeQuick('hq-clothing', 'shirt', '记衣服', '#ff2d55') +
       homeQuick('hq-life', 'heart', '记美妆', '#af52de') +
-      homeQuick('hq-bill', 'wallet', '记一笔账', '#34c759') +
+      homeQuick('hq-bill', 'wallet', '记笔账', '#34c759') +
       homeQuick('hq-ticket', 'ticket', '记票据', '#ff9500') +
       '</div>' +
 
@@ -112,8 +112,11 @@ window.HomeView = (function () {
       '<div class="home-mini"><div class="yw-bal-label">今日记账</div><div class="home-mini-val">' + todayBills.length + ' 笔</div></div>' +
       '<div class="home-mini"><div class="yw-bal-label">今日支出</div><div class="home-mini-val out">' + U.formatMoney(todayExp) + '</div></div>' +
       '<div class="home-mini"><div class="yw-bal-label">今日收入</div><div class="home-mini-val in">' + U.formatMoney(todayInc) + '</div></div>' +
-      '<div class="home-mini"><div class="yw-bal-label">打卡</div><div class="home-mini-val">' +
-      (outfitDone.length ? '穿搭✓ ' : '穿搭✗ ') + (foodDone.length ? '美食✓' : '美食✗') + '</div></div>' +
+      '<div class="home-mini"><div class="yw-bal-label">打卡</div><div class="home-mini-val ck-pills">' +
+      // v1.2.9 状态徽章对（用户拍板）：与金额大字同高的胶囊，绿=已打 ✓、灰=未打
+      '<span class="ck-pill' + (outfitDone.length ? ' on' : '') + '">' + (outfitDone.length ? '✓ ' : '') + '穿搭</span>' +
+      '<span class="ck-pill' + (foodDone.length ? ' on' : '') + '">' + (foodDone.length ? '✓ ' : '') + '美食</span>' +
+      '</div></div>' +
       '</div></div></div>';
   }
 

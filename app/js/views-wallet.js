@@ -495,7 +495,8 @@ window.WalletView = (function () {
       renderBills(box);
     });
     const q = box.querySelector('#f-q');
-    if (q) q.addEventListener('input', U.debounce(function () {
+    if (q) q.addEventListener('input', U.debounce(function (e) {
+      if (e && e.isComposing) return; // 中文组词中不重渲（v1.2.9：防吞字/打断候选）
       filters.q = q.value.trim();
       renderBills(box);
       const q2 = box.querySelector('#f-q');
@@ -693,6 +694,23 @@ window.WalletView = (function () {
           const parent = list.find(function (c) { return c.id === curParent; }) || list[0];
           // 最近使用过的子类排前（记账提速）
           const rec = recentCats();
+          // v1.2.9 最近使用快捷行：跨类一步直达（此前只能先选父类再挑子类）
+          const allSubs = [];
+          list.forEach(function (c) {
+            (c.children || []).forEach(function (ch) {
+              if (!isWcatHidden(ch.id) || ch.id === curSub) allSubs.push({ p: c, s: ch });
+            });
+          });
+          const recRow = rec.slice(0, 5).map(function (rid) {
+            return allSubs.filter(function (x) { return x.s.id === rid; })[0] || null;
+          }).filter(Boolean);
+          const recentRow = recRow.length
+            ? '<div class="yw-cat-recent"><span class="muted small">最近：</span>' +
+            recRow.map(function (x) {
+              return '<button type="button" class="tag' + (curSub === x.s.id ? ' tag-on' : '') +
+                '" data-recent="' + esc(x.s.id) + '" data-p="' + esc(x.p.id) + '">' + esc(x.s.name) + '</button>';
+            }).join('') + '</div>'
+            : '';
           const subs = (parent ? (parent.children || []).slice() : []).filter(function (ch) {
             return !isWcatHidden(ch.id) || ch.id === curSub;
           });
@@ -700,7 +718,7 @@ window.WalletView = (function () {
             const ia = rec.indexOf(a.id), ib = rec.indexOf(b.id);
             return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib);
           });
-          box.innerHTML =
+          box.innerHTML = recentRow +
             '<div class="yw-cat-tabs">' + list.map(function (c) {
               return '<div class="yw-cat-tab' + (parent && c.id === parent.id ? ' on' : '') + '" data-parent="' + esc(c.id) + '">' +
                 catIconHTML(c.id, 22) + '<span>' + esc(c.name) + '</span></div>';
@@ -724,6 +742,13 @@ window.WalletView = (function () {
           box.querySelectorAll('[data-sub]').forEach(function (el) {
             el.addEventListener('click', function () {
               curSub = el.getAttribute('data-sub');
+              curParent = el.getAttribute('data-p');
+              renderCatsBox();
+            });
+          });
+          box.querySelectorAll('[data-recent]').forEach(function (el) {
+            el.addEventListener('click', function () {
+              curSub = el.getAttribute('data-recent');
               curParent = el.getAttribute('data-p');
               renderCatsBox();
             });
@@ -1247,7 +1272,7 @@ window.WalletView = (function () {
       '<p class="muted small">支持：支付宝账单 CSV、微信支付账单 CSV、通用模板 CSV、其他记账 App 导出的 JSON/CSV（GBK/UTF-8 自动识别）。导入前可预览识别结果，重复账单默认跳过。</p>' +
       '<div class="form-grid" style="margin-top:8px">' +
       '<label class="f-full"><span class="f-label">或直接粘贴账单文本（如从支付宝/微信复制的多行记录）</span>' +
-      '<textarea id="paste-bills" rows="3" class="search-input" placeholder="例：2026-11-01 支出 23.5 午饭 / 午饭 23.5（缺日期按今天）"></textarea></label>' +
+      '<textarea id="paste-bills" rows="3" class="paste-area" placeholder="例：2026-11-01 支出 23.5 午饭 / 午饭 23.5（缺日期按今天）"></textarea></label>' +
       '</div><div class="btn-row"><button class="btn btn-ghost btn-sm" id="btn-paste-parse">' + UI.icon('clipboard', 14) + ' 识别粘贴内容</button></div>' +
       '<div id="import-preview"></div>' +
       '<h4 class="detail-sub">导入批次</h4>' +

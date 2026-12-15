@@ -113,7 +113,7 @@ window.Updater = (function () {
         if (finished) return;
         finished = true;
         if (bar) bar.style.width = '100%';
-        text.textContent = '更新完成，正在重启…';
+        text.textContent = '更新完成，服务重启后将自动刷新…';
         btn.textContent = '更新完成';
         onDone(true);
       }
@@ -184,18 +184,11 @@ window.Updater = (function () {
           const v = await p.json();
           if (!wantVer || String(v.version) === wantVer) {
             clearInterval(timer);
-            if (text) text.textContent = '已升级到 v' + wantVer + '，正在重新打开…';
+            if (text) text.textContent = '已升级到 v' + wantVer + '，正在自动刷新…';
             try { sessionStorage.setItem('lovelife-upgraded', wantVer); } catch (e) {}
-            // v1.1.7 更新完成 = 完全关闭旧窗口，由 lovelife.bat 重新打开软件
-            // （新窗口已/将出现）。close() 被浏览器拒绝时兜底刷新保底可用
-            setTimeout(function () {
-              try { window.close(); } catch (e) {}
-              setTimeout(function () {
-                if (text) text.textContent = '新窗口已打开，本窗口可手动关闭';
-                try { window.UI.toast('更新完成，新窗口已打开', 'success'); } catch (e) {}
-                location.reload();
-              }, 800);
-            }, 300);
+            // v1.2.8 原地刷新：应用窗口不关不新开，旧窗直接刷新继续用——
+            // 根治"更新后乱弹窗/新旧窗并存/要手动重启"（零窗口变动）
+            setTimeout(function () { location.reload(); }, 300);
             return;
           }
         }
@@ -214,8 +207,17 @@ window.Updater = (function () {
       } catch (e) { /* 忽略 */ }
       if (tries > 80) {
         clearInterval(timer);
-        if (text) text.textContent = '服务未自动重启，请手动双击 lovelife.bat（安全提示选"允许"）';
-        try { window.UI.toast('服务未自动重启，请手动双击 lovelife.bat 启动', 'error'); } catch (e) {}
+        // v1.2.8 兜底（不乱弹窗）：服务多半被杀软拖慢而非真死——给「重试连接」按钮
+        // 继续守，确认起不来再给一条温和指引；不再用 error toast 吓用户
+        if (text) text.innerHTML = '服务重启较慢，仍在等待…（若杀软弹提示，请选"允许"） ' +
+          '<button class="btn btn-primary btn-sm" id="btn-reconn-update">重试连接</button>' +
+          '<div class="muted small" style="margin-top:4px">一直连不上时，双击 lovelife.bat 即可完成更新（数据不受影响）。</div>';
+        const rc = w.querySelector('#btn-reconn-update');
+        if (rc) rc.addEventListener('click', function () {
+          w.__restartWatch = false;
+          if (text) text.textContent = '正在等待服务重启…';
+          waitRestart(w, info);
+        });
       }
     }, 1500);
   }

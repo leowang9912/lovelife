@@ -44,6 +44,8 @@ window.UI = (function () {
       '</div>';
     document.body.appendChild(wrap);
     modalStack.push(wrap);
+    // 弹窗元信息（v1.2.9 跨页残留治理）：导航离开时统一收口
+    wrap.__formGuard = !!opts.formGuard;
     // 表单内的 <button> 默认 type=submit，点击会触发表单提交→整页导航（用户看到"软件重启"）。
     // 弹窗内所有 form 一律拦截提交：本应用全部走 JS 保存，从不原生提交（v1.1.4 修复）
     wrap.querySelectorAll('form').forEach(function (fm) {
@@ -90,7 +92,33 @@ window.UI = (function () {
     };
     document.addEventListener('keydown', keyHandler);
     if (opts.onMount) opts.onMount(wrap, close);
+    wrap.__modalClose = close;
     return { close: close, el: wrap };
+  }
+
+  /* ---------- 弹窗跨页残留治理（v1.2.9）：导航离开时收口 ----------
+     弹窗挂在 document.body 上，换页重渲染 #app 不会关它——会残留盖在新页面上。
+     导航入口（App.go/goPage）先调 askLeaveModals：无弹窗秒过；普通弹窗静默关；
+     带表单（formGuard）的弹窗先确认「放弃已填内容？」，取消则放弃本次导航 */
+  function anyOpenModal() {
+    return modalStack.length > 0;
+  }
+  function askLeaveModals() {
+    if (!modalStack.length) return Promise.resolve(true);
+    const guarded = modalStack.some(function (w2) { return w2.__formGuard; });
+    const closeAll = function () {
+      modalStack.slice().forEach(function (w2) {
+        if (w2.__modalClose) { try { w2.__modalClose(); } catch (e) {} }
+      });
+    };
+    if (!guarded) {
+      closeAll();
+      return Promise.resolve(true);
+    }
+    return confirmDialog('离开当前页面？', '弹窗里已填写的内容将丢失，确定离开吗？').then(function (yes) {
+      if (yes) closeAll();
+      return !!yes;
+    });
   }
 
   /* 保存按钮 loading 挂点（丙4）：保存中加 .is-loading + 文案「保存中…」，完成/失败还原。
@@ -1946,6 +1974,7 @@ window.UI = (function () {
     cropImage: cropImage, imageUploader: imageUploader, picker: picker,
     itemFormHTML: itemFormHTML, bindFormToggles: bindFormToggles, readItemForm: readItemForm,
     calAddMini: calAddMini, calHint: calHint, calNav: calNav,
+    anyOpenModal: anyOpenModal, askLeaveModals: askLeaveModals,
     itemCard: itemCard, catsFor: catsFor, kindOfCategory: kindOfCategory, pickRecord: pickRecord, comboManager: comboManager,
     icon: icon, iconOrEmoji: iconOrEmoji, ICON_SIZES: ICON_SIZES,
     bindTagAdd: bindTagAdd, comboBadges: comboBadges,

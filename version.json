@@ -1,5 +1,5 @@
 {
-  "version": "1.2.7",
+  "version": "1.2.8",
   "minSchema": 3,
   "publishedAt": "2026-11-23",
   "repo": "leowang9912/lovelife",
@@ -16,6 +16,6 @@
     "https://mirror.ghproxy.com/https://raw.githubusercontent.com/leowang9912/lovelife/main/version.json"
   ],
   "assets": {
-    "win64": "https://github.com/leowang9912/lovelife/releases/download/v1.2.7/lovelife-v1.2.7-win64.zip"
+    "win64": "https://github.com/leowang9912/lovelife/releases/download/v1.2.8/lovelife-v1.2.8-win64.zip"
   }
 }

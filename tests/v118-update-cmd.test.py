@@ -41,8 +41,8 @@ serve.ROOT = root
 
 try:
     # ---------- 1) updater.cmd 生成内容断言 ----------
-    case(1, "updater.cmd 生成内容：替换/清残留/自删除 + 重启走 lovelife.bat 标准入口（防弹窗叠罗汉）")
-    lines = serve._updater_cmd_lines()
+    case(1, "updater.cmd 生成内容：替换/清残留/自删除 + 静默重启走 bat（v1.2.8 零弹窗）")
+    lines = serve._updater_cmd_lines("9.9.9")
     text = "\n".join(lines)
     assert 'if not exist "runtime" mkdir "runtime"' in text, "缺 runtime 目录创建"
     assert 'taskkill /f /im lovelife-server.exe' in text, "缺杀旧进程"
@@ -50,13 +50,17 @@ try:
     assert 'robocopy "update-staging\\app" "app" /E /PURGE' in text, "缺 app 目录替换"
     assert 'copy /y "update-staging\\version.json" "version.json"' in text, "缺 version.json 替换"
     assert 'del /q "%~f0"' in text, "updater.cmd 用完必须自删除"
-    # v1.1.7 完全关闭旧软件后重新打开：重启走 lovelife.bat 标准入口（完整性检查/
-    # 杀僵尸重试/开新窗都在 bat）。updater 不得自行拉 exe——自行 RESTART 是
+    # v1.2.8 静默重启（弹窗治理）：call 进同一隐藏控制台调 bat --update，
+    # 不开新浏览器窗（旧窗原地刷新）。updater 不得自行拉 exe——自行 RESTART 是
     # Fatal error 弹窗叠罗汉的主源（v1.1.6 更新后 5 连弹事故）
-    assert 'start "" "%~dp0lovelife.bat"' in text, "重启必须调 lovelife.bat 标准入口"
+    assert 'call "%~dp0lovelife.bat" --update' in text, "重启必须 call lovelife.bat --update（隐藏控制台）"
+    assert 'start "" "%~dp0lovelife.bat"' not in text, "不得 start 新控制台窗（会弹黑窗）"
     assert 'start "" "%~dp0lovelife-server.exe"' not in text, "updater 不得自行拉 exe"
     assert ':RESTART' not in text and ':RPOLL' not in text, "自行重启/轮询逻辑应已删除（启动归 bat）"
-    assert text.index('rd /s /q') < text.index('start "" "%~dp0lovelife.bat"'), "必须先清 _MEI 残留再调 bat"
+    assert text.index('rd /s /q') < text.index('call "%~dp0lovelife.bat"'), "必须先清 _MEI 残留再调 bat"
+    # v1.2.8 完成标记时序：替换成功后 rename 落定（先写后装会谎报完成）
+    assert 'update-done.pending.json' in text and 'move /y' in text, "完成标记必须替换成功后 rename 落定"
+    assert text.index('move /y') < text.index('call "%~dp0lovelife.bat"'), "标记落定必须在重启前（重启后自删除收尾）"
     ok(1)
 
     # ---------- 2) 启动防叠窗归 bat（v1.1.7：更新重启与手动双击同一条链路） ----------
@@ -73,13 +77,18 @@ try:
     assert 'GTR 3 goto ERR_START_FAIL' in bat, "bat 启动重试上限 3 轮"
     assert 'findstr /c:":8765 "' in bat, "bat 就绪校验必须查 8765 端口"
     assert 'ERR_START_FAIL' in bat and '常见原因与解决办法' in bat, "启动失败必须有中文报错引导"
+    # v1.2.8 --update 静默模式：不开浏览器窗（旧窗原地刷新）、报错不 pause 挂住隐藏进程
+    assert 'if /i "%~1"=="--update" set "UPDATER_MODE=1"' in bat, "bat 必须识别 --update 模式"
+    assert 'if defined UPDATER_MODE exit /b 0' in bat, "更新模式不得开新浏览器窗"
+    assert bat.count('if defined UPDATER_MODE exit /b 1') >= 3, "更新模式所有报错分支不得 pause 挂住"
     ok(2)
 
     # ---------- 3) 生成器真实接线 ----------
     case(3, "_stage_and_install 生成 updater.cmd 真用 _updater_cmd_lines")
     src = io.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'app', 'serve.py'),
                   encoding='utf-8').read()
-    assert 'bat_lines = _updater_cmd_lines()' in src, "_stage_and_install 必须复用 _updater_cmd_lines"
+    assert 'bat_lines = _updater_cmd_lines(new_ver)' in src, "_stage_and_install 必须复用 _updater_cmd_lines"
+    assert 'update-done.pending.json' in src, "stage 必须预写 pending 标记（rename 时机在 cmd）"
     assert '"\\r\\n".join(bat_lines)' in src, "updater.cmd 必须按 CRLF 写出（LF-only cmd 解析不了）"
     assert '"\\n".join' not in src.split('def _stage_and_install')[1].split('def _cleanup')[0], \
         "_stage_and_install 内不得再出现 LF 拼接"

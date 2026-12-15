@@ -1183,6 +1183,15 @@
 .home-mini-val { font-size: 17px; font-weight: 700; margin-top: 2px; }
 .home-mini-val.out { color: #ff3b30; }
 .home-mini-val.in { color: #34c759; }
+/* 打卡状态徽章对（v1.2.9）：与金额大字同高；绿胶囊=已打 ✓、灰胶囊=未打 */
+.home-mini-val.ck-pills { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
+.ck-pill {
+  display: inline-flex; align-items: center;
+  padding: 3px 12px; border-radius: 999px;
+  font-size: 15px; font-weight: 600; line-height: 1.35;
+  background: #eef0f4; color: #97999d; letter-spacing: .02em;
+}
+.ck-pill.on { background: rgba(52, 199, 89, .15); color: #248a3d; }
 /* .home-feed-row:hover 死规则已删（JS 死段另行清理，模板无该类引用） */
 
 @media (max-width: 820px) {
@@ -1406,8 +1415,8 @@ input.dp-input:disabled { cursor: default; color: var(--text-3); background: #f2
   box-shadow: none; text-align: center;
   font-variant-numeric: tabular-nums;
 }
-.dp-seg-p[data-seg='y'] { width: 3.8em; }
-.dp-seg-p[data-seg='m'], .dp-seg-p[data-seg='d'] { width: 1.9em; }
+.dp-seg-p[data-seg='y'] { width: 3.8em; min-width: 44px; }
+.dp-seg-p[data-seg='m'], .dp-seg-p[data-seg='d'] { width: 1.9em; min-width: 26px; }
 .dp-seg-p:hover, .dp-seg-p:focus { box-shadow: none; background: none; outline: none; }
 .dp-sep { color: var(--text-3); user-select: none; padding: 0 1px; }
 .dp-seg-p:disabled { color: var(--text-3); }

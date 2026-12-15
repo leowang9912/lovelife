@@ -5,7 +5,7 @@ window.App = (function () {
 
   /* 前端资源版本：与 version.json 的程序版本分开校验。
      两者不一致 = 更新只换了一半（如 exe 新但 app/ 旧），设置页会提示手动覆盖。 */
-  const FRONTEND_VERSION = "1.2.7";
+  const FRONTEND_VERSION = "1.2.8";
 
   let current = 'home'; // 默认首屏=我的主页（v1.1.2）
   let booted = false;
@@ -54,6 +54,16 @@ window.App = (function () {
   function go(id) {
     current = id;
     render();
+  }
+
+  /* 用户导航入口（侧栏点击/搜索直达）专用：弹窗跨页残留治理（v1.2.9）——
+     带表单弹窗先确认再离开；普通弹窗静默关。程序化 go() 不拦（应用内跳转惯用留弹窗） */
+  function userGo(id) {
+    if (window.UI && UI.anyOpenModal && UI.anyOpenModal()) {
+      UI.askLeaveModals().then(function (ok) { if (ok) go(id); });
+      return;
+    }
+    go(id);
   }
 
   function refresh() { render(); }
@@ -202,12 +212,12 @@ window.App = (function () {
       '<div id="main-content"></div></main>';
 
     app.querySelectorAll('[data-nav]').forEach(function (el) {
-      el.addEventListener('click', function () { go(el.getAttribute('data-nav')); });
+      el.addEventListener('click', function () { userGo(el.getAttribute('data-nav')); });
     });
     // 账户行：直达设置 → 账号页（v1.1.2）
     const accJump = app.querySelector('#side-account-jump');
     if (accJump) accJump.addEventListener('click', function () {
-      go('settings');
+      userGo('settings');
       setTimeout(function () {
         const b = document.querySelector('[data-stab-btn="account"]');
         if (b) b.click();
@@ -327,9 +337,34 @@ window.App = (function () {
           results.push({ type: '账单', name: (b.note || '账单') + ' · ' + b.date + ' · ¥' + (b.amount || 0), go: 'wallet', billDate: b.date });
         }
       });
+      // 票据（v1.2.9）：票名/类型/站点/场馆/座位/票号/备注可搜，命中直达票据详情
+      const tks = ((db.tickets || {}).items) || [];
+      // 类型名兜底：自定义类型表为空/缺项时按内置票种名匹配（搜"电影"能中 movie 票）
+      const tmap = { train: '火车票', flight: '飞机票', bus: '汽车票', concert: '演唱会', movie: '电影', exhibition: '展览', attraction: '景点门票', other: '其他' };
+      ((db.tickets || {}).types || []).forEach(function (t) { if (t) tmap[t.id] = t.name; });
+      tks.forEach(function (t) {
+        const hay = ((t.name || '') + ' ' + (tmap[t.type] || '') + ' ' + (t.location || '') + ' ' +
+          ((t.ext && t.ext.from) || '') + ' ' + ((t.ext && t.ext.to) || '') + ' ' + (t.seat || '') + ' ' +
+          (t.ticketNo || '') + ' ' + (t.note || '')).toLowerCase();
+        if (hay.indexOf(q) >= 0) {
+          results.push({ type: '票据', name: (t.name || '票据') + ' · ' + (t.date || ''), go: 'tickets', tkId: t.id });
+        }
+      });
+      // 待办（v1.2.9）：名称可搜，命中回主页待办区
+      (((db.todos || {}).defs) || []).forEach(function (d) {
+        if (d && !d.archived && (d.name || '').toLowerCase().indexOf(q) >= 0) {
+          results.push({ type: '待办', name: d.name + (d.date ? ' · ' + d.date : ''), go: 'home' });
+        }
+      });
+      // 倒计时（v1.2.9）：名称可搜，命中回主页倒计时区
+      (db.events || []).forEach(function (e) {
+        if (e && (e.name || '').toLowerCase().indexOf(q) >= 0) {
+          results.push({ type: '倒计时', name: (e.name || '倒计时') + ' · ' + (e.date || ''), go: 'home' });
+        }
+      });
       box.innerHTML = results.length
         ? results.slice(0, 12).map(function (r, ri) {
-          return '<div class="sr-row" data-go="' + r.go + '" data-id="' + (r.id || '') + '" data-ri="' + ri + '">' +
+          return '<div class="sr-row" data-go="' + r.go + '" data-id="' + (r.id || '') + '" data-tkid="' + (r.tkId || '') + '" data-ri="' + ri + '">' +
             '<span class="tag">' + r.type + '</span><span class="flex1">' + U.escapeHtml(r.name) + '</span></div>';
         }).join('')
         : '<div class="sr-row"><span class="muted">没有找到相关内容</span></div>';
@@ -345,8 +380,20 @@ window.App = (function () {
             window.WalletView.jumpTo({ date: r.billDate }); // 账单命中直达流水并定位日期
             return;
           }
-          goPage(go);
-          if (id) setTimeout(function () { window.Views.openItemDetail(id); }, 120);
+          const proceed = function () {
+            goPage(go);
+            if (id) setTimeout(function () { window.Views.openItemDetail(id); }, 120);
+            const tkId = row.getAttribute('data-tkid');
+            if (tkId && window.TicketsView && window.TicketsView.openDetail) {
+              setTimeout(function () { window.TicketsView.openDetail(tkId); }, 120); // 票据命中直达详情
+            }
+          };
+          // 弹窗跨页残留治理：带表单弹窗先确认再走（v1.2.9）
+          if (window.UI && UI.anyOpenModal && UI.anyOpenModal()) {
+            UI.askLeaveModals().then(function (ok) { if (ok) proceed(); });
+          } else {
+            proceed();
+          }
         });
       });
     }

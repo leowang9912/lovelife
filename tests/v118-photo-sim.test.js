@@ -808,7 +808,7 @@ async function case17() {
 }
 
 async function case18() {
-  cur = '18. 重启超时明确提示手动启动（waitRestart 超时提示）';
+  cur = '18. 重启超时兜底：温和指引 + 重试连接按钮（v1.2.8 不乱弹窗）';
   const neutral = { state: 'downloading', downloaded: 1, total: 2, percent: 50, source: '', phase: 'downloading', error: '' };
   const seq = [
     { state: 'downloading', downloaded: 1, total: 2, percent: 50, source: '', phase: 'downloading', error: '' },
@@ -834,9 +834,10 @@ async function case18() {
   modal.querySelector('[data-x=u]').click();
   await waitFor(function () {
     const t = modal.querySelector('#update-progress');
-    return t && t.textContent.indexOf('手动双击 lovelife.bat') >= 0 ? true : null;
+    return t && t.textContent.indexOf('双击 lovelife.bat') >= 0 ? true : null;
   }, { label: '超时未提示手动启动', timeout: 10000 });
-  assert(toastTexts(doc).indexOf('手动双击 lovelife.bat') >= 0, '超时应同时 toast 提示');
+  assert(modal.querySelector('#btn-reconn-update'), '超时应提供「重试连接」按钮');
+  assert(toastTexts(doc).indexOf('手动双击') < 0, 'v1.2.8 新语义不再弹错误 toast');
   console.log('PASS ' + cur);
 }
 
