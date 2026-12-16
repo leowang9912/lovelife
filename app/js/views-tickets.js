@@ -23,13 +23,17 @@ window.TicketsView = (function () {
      数组顺序=表单顺序；[key, 标签, 占位, 必填, 'full'=占整行]。key 属 TOP_FIELDS=顶层，否则 ext。
      共性排布：标识字段打头 → 日期|时间成对同排（日期在左）→ 席位/分区 → 票号/备注垫底 */
   const TOP_FIELDS = ['name', 'location', 'date', 'arriveDate', 'time', 'endTime', 'seat', 'ticketNo', 'note'];
+  // 下拉选项（v1.2.16.v1）：字段定义第 5 位=选项数组、第 6 位=默认值（空=不预选）。
+  // 席别/舱位改下拉（此前自由文本）；旧数据不在选项里时原值保留为选项（不丢数据）
+  const SEAT_OPTS = ['二等座', '一等座', '商务座', '特等座', '高级软卧', '软卧', '动卧', '硬卧', '硬座', '无座', '其他'];
+  const CABIN_OPTS = ['经济舱', '超级经济舱', '公务舱', '头等舱', '其他'];
   const TYPE_FORM = {
     train: [
       ['no', '车次', '如：G1', 1, 'full'],
       ['from', '出发站', '如：上海虹桥', 1], ['to', '到达站', '如：北京南', 1],
       ['date', '出发日期', '', 1], ['time', '开车时间', '', 1],
       ['arriveDate', '到达日期', '', 0], ['endTime', '到达时间', '', 1],
-      ['gate', '检票口', '如：5B', 0], ['sub', '席别', '如：二等座', 0],
+      ['gate', '检票口', '如：5B', 0], ['sub', '席别', '', 0, '', SEAT_OPTS, '二等座'],
       ['seat', '座位', '如：01车12A', 0], ['ticketNo', '票号', '', 0],
       ['note', '备注', '', 0, 'full']
     ],
@@ -38,7 +42,7 @@ window.TicketsView = (function () {
       ['from', '出发机场', '如：萧山T3', 1], ['to', '到达机场', '如：首都T3', 1],
       ['date', '出发日期', '', 1], ['time', '登机时间', '', 1],
       ['arriveDate', '到达日期', '', 0], ['endTime', '到达时间', '', 0],
-      ['gate', '登机口', '如：A12', 0], ['sub', '舱位', '如：经济舱', 0],
+      ['gate', '登机口', '如：A12', 0], ['sub', '舱位', '', 0, '', CABIN_OPTS, '经济舱'],
       ['seat', '座位', '', 0], ['ticketNo', '票号', '', 0],
       ['note', '备注', '', 0, 'full']
     ],
@@ -274,9 +278,10 @@ window.TicketsView = (function () {
       return (b.createdAt || 0) - (a.createdAt || 0);
     });
     main.innerHTML =
-      '<div class="page-head"><h2>我的票据</h2><div class="page-actions">' +
-      '<button type="button" class="btn btn-primary btn-sm" id="tk-add">' + UI.icon('plus', 13) + ' 添加</button>' +
-      '<button type="button" class="btn btn-ghost btn-sm" id="tk-types" title="类型管理">' + UI.icon('settings', 13) + '</button>' +
+      '<div class="page-head head-fixed"><h2>我的票据</h2><div class="page-actions">' +
+      // v1.2.16.v1：按钮规格与其他模块统一（去 btn-sm、图标 14、带文字）
+      '<button type="button" class="btn btn-primary" id="tk-add">' + UI.icon('plus', 14) + ' 添加</button>' +
+      '<button type="button" class="btn btn-ghost" id="tk-types" title="类型管理">' + UI.icon('settings', 14) + ' 类型管理</button>' +
       '</div></div>' +
       (items.length
         ? '<div class="tk-wall">' + items.map(ticketCardHTML).join('') + '</div>'
@@ -418,6 +423,20 @@ window.TicketsView = (function () {
           const fields = formFieldsOf(w.querySelector('#tk-type').value);
           w.querySelector('#tk-ext').innerHTML = fields.map(function (f) {
             const val = valOf(f[0]);
+            // 下拉字段（席别/舱位，v1.2.16.v1）：默认值补位；旧数据不在选项里则原值保留为选项（不丢数据）
+            if (f[5]) {
+              const def = f[6] || '';
+              // 默认值只给新建（v1.2.16.v1 稽核修复）：编辑旧记录空值不被默认回填（防静默改数据）
+              const cur = val || (isNew ? def : '');
+              const opts = f[5].slice();
+              if (cur && opts.indexOf(cur) < 0) opts.unshift(cur);
+              const blank = (cur === '' || def === '') ? '<option value=""' + (cur === '' ? ' selected' : '') + '></option>' : '';
+              return '<label' + (f[4] === 'full' ? ' class="f-full"' : '') + '><span class="f-label">' + f[1] + (f[3] ? ' <span class="req-star">*</span>' : '') + '</span>' +
+                '<select data-fld="' + f[0] + '" data-req="' + (f[3] ? '1' : '') + '">' + blank +
+                opts.map(function (o) {
+                  return '<option value="' + esc(o) + '"' + (o === cur ? ' selected' : '') + '>' + esc(o) + '</option>';
+                }).join('') + '</select></label>';
+            }
             // type=time 只认 00:00-23:59：24:00/老数据 9:00 等回退 text，防值被输入框清洗成空
             const isTime = (f[0] === 'time' || f[0] === 'endTime') && (!val || /^([01]\d|2[0-3]):[0-5]\d$/.test(val));
             // date/arriveDate 走日期三段式控件（bindDatePickers 自动接管）
@@ -447,6 +466,8 @@ window.TicketsView = (function () {
         paintFields();
         w.querySelector('#tk-type').addEventListener('change', function () {
           harvest(); // 切类型先存下已填内容（同名字段跨类型延续）
+          // 席别/舱位是类型专属枚举（火车座≠飞机舱）：切类型重置（新建=新默认；编辑=留空待选），不跨类残留
+          typed.sub = '';
           paintFields();
         });
         const uploader = UI.imageUploader(w.querySelector('#tk-imgs'), { paths: (t.images || []).slice(), ticketMode: true });

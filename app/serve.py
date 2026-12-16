@@ -75,7 +75,7 @@ PORT = 8765
 # 服务端构建版本（release.py 发版时与 version.json 同步）。
 # 与 version.json 不一致 = 更新只换了 exe 没换 version.json（反之亦然），
 # 设置页据此提示"更新未完整落地"。
-SERVER_BUILD = "1.2.8"
+SERVER_BUILD = "1.2.16.v1"
 
 _lock = threading.Lock()
 
@@ -171,8 +171,14 @@ DEFAULT_CATEGORIES = {
         {"id": "top", "name": "上装", "icon": "shirt", "children": [
             {"id": "top_tee", "name": "T恤"}, {"id": "top_shirt", "name": "衬衫"},
             {"id": "top_hoodie", "name": "卫衣"}, {"id": "top_sweater", "name": "毛衣"},
-            {"id": "top_coat", "name": "外套"}, {"id": "top_suit", "name": "西装"},
-            {"id": "top_jacket", "name": "冲锋衣"}, {"id": "top_other", "name": "其他上装"},
+            {"id": "top_other", "name": "其他上装"},
+        ]},
+        # v1.2.16.v1：外套独立成大类（含西装/冲锋衣），存量物品迁入后归大类无子分类
+        {"id": "outerwear", "name": "外套", "icon": "shirt", "children": [
+            {"id": "coat_down", "name": "羽绒服"}, {"id": "coat_wool", "name": "毛呢大衣"},
+            {"id": "coat_wind", "name": "风衣"}, {"id": "coat_jacket", "name": "夹克"},
+            {"id": "coat_jean", "name": "牛仔外套"}, {"id": "coat_suit", "name": "西装"},
+            {"id": "coat_outdoor", "name": "冲锋衣"}, {"id": "coat_other", "name": "其他外套"},
         ]},
         {"id": "bottom", "name": "下装", "icon": "pants", "children": [
             {"id": "bt_pants", "name": "裤子"}, {"id": "bt_skirt", "name": "半裙"},
@@ -1023,7 +1029,7 @@ CATEGORY_MAP = {
     "physical": ("game", "game", "gm_cartridge"), "digital": ("game", "game", "gm_digital"),
     "dlc": ("game", "game", "gm_dlc"), "game_acc": ("game", "game", "gm_acc"),
     # 旧 clothing
-    "top": ("clothing", "top", ""), "outer": ("clothing", "top", "top_coat"),
+    "top": ("clothing", "top", ""), "outer": ("clothing", "outerwear", ""),
     "bottom": ("clothing", "bottom", ""), "dress": ("clothing", "formal", "fm_dress"),
     "shoes": ("clothing", "shoes", ""), "bag": ("clothing", "acc", "ac_bag"),
     "acc": ("clothing", "acc", ""),
@@ -1104,6 +1110,22 @@ def migrate_taxonomy(items):
             it["status"] = "idle"
             it.setdefault("remainLevel", "空")
         it["taxonomy"] = 2
+    return items
+
+
+# v1.2.16.v1 衣橱分类重构：外套/西装/冲锋衣独立成「外套」大类。
+# 存量迁移口径（铁律：不丢数据）：仅改分类字段，统一归大类、无子分类（用户日后可手动补）；
+# 幂等——条件即"子类还在旧位"，迁移后自然不再命中，每次加载都可安全执行
+OUTERWEAR_MOVERS = {"top_coat", "top_suit", "top_jacket"}
+
+
+def migrate_outerwear(items):
+    for it in items or []:
+        if not isinstance(it, dict):
+            continue
+        if it.get("kind") == "clothing" and it.get("subCategoryId") in OUTERWEAR_MOVERS:
+            it["categoryId"] = "outerwear"
+            it["subCategoryId"] = ""
     return items
 
 
@@ -1408,7 +1430,7 @@ def load_db(acc_id):
     tickets_raw = _read_json(os.path.join(d, "tickets.json"), None)
     tickets = _sanitize_tickets(tickets_raw, warnings)
     # 分类迁移只在内存做（与既有口径一致：不主动改写磁盘上的分类字段）
-    items["items"] = migrate_taxonomy(items_list)
+    items["items"] = migrate_outerwear(migrate_taxonomy(items_list))
     outfits["outfits"] = outfits_list
     food["records"] = food_list
 
@@ -2497,10 +2519,16 @@ def read_version_manifest():
 
 
 def semver_tuple(v):
+    """版本比较键（v1.2.16.v1 四段支持，v1.2.x 三段兼容）：
+    取全部数字段补齐 4 位——.vN 尾段的数字参与比较，否则 1.2.16.v1→v2 会被当同版本漏掉更新。
+    三段版本自动补 (x,y,z,0)；顺带修复 "1.2" < "1.2.0" 的旧比较偏差"""
     try:
-        return tuple(int(x) for x in str(v).lstrip("v").split(".")[:3])
+        nums = [int(x) for x in re.findall(r"\d+", str(v))[:4]]
     except ValueError:
-        return (0, 0, 0)
+        return (0, 0, 0, 0)
+    while len(nums) < 4:
+        nums.append(0)
+    return tuple(nums)
 
 
 def fetch_url(url, timeout=20):

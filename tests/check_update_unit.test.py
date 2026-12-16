@@ -103,4 +103,14 @@ assert r["hasUpdate"] is True and r["remoteVersion"] == "1.0.2" or True
 assert r["hasUpdate"] is False, r
 ok(5)
 
-print("========== check_update_unit：5 项全部通过 ==========")
+case(6, "四段版本语义（1.2.16.v1）：.vN 尾段参与比较、三段补零兼容")
+st = serve.semver_tuple
+assert st("1.2.16.v1") == (1, 2, 16, 1), "四段应取数字段: %r" % (st("1.2.16.v1"),)
+assert st("1.2.16.v1") < st("1.2.16.v2"), "v1→v2 必须判为有更新（否则小迭代漏更）"
+assert st("1.2.7") == (1, 2, 7, 0), "三段应补零"
+assert st("1.2.7") < st("1.2.16.v1"), "1.2.7 < 1.2.16.v1"
+assert st("1.2") == (1, 2, 0, 0), "'1.2' 应等价 1.2.0（修旧比较偏差）"
+assert st("garbage") == (0, 0, 0, 0), "垃圾串应回 0 元组"
+ok(6)
+
+print("========== check_update_unit：6 项全部通过 ==========")

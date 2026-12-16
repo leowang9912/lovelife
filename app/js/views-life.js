@@ -16,6 +16,10 @@ window.LifeView = (function () {
   }
 
   function render(root) {
+    // 分类树防过期（v1.2.16.v1）：先按内存渲染，后台刷新；分类有变再重绘一次
+    S.refreshCategories().then(function (changed) {
+      if (changed && root && root.isConnected !== false) render(root);
+    });
     const db = S.getDB();
     if (!db) return;
     const cats = db.categories.life || [];
@@ -59,7 +63,7 @@ window.LifeView = (function () {
     }).length;
 
     root.innerHTML =
-      '<div class="page-head"><h2>我的生活</h2><div class="page-actions">' +
+      '<div class="page-head head-fixed"><h2>我的生活</h2><div class="page-actions">' +
       (expiring ? '<span class="tag tag-warn">' + expiring + ' 件临期</span>' : '') +
       '<button class="btn btn-ghost" id="btn-looks">' + UI.icon('palette', 14) + ' 妆容组合</button>' +
       '<button class="btn btn-primary" id="btn-add-life">' + UI.icon('plus', 14) + ' 记美妆</button></div></div>' +

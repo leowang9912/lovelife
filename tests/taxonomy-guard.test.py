@@ -79,4 +79,24 @@ assert any(c["id"] == "tl_hairacc" and c["name"] == "发饰" for c in tool["chil
 assert "tl_hairacc" in serve.NEW_SUB_IDS, "发饰应进合法子类迁移集（防被误判旧数据改写）"
 ok(5)
 
-print("========== taxonomy-guard：5 项全部通过 ==========")
+# 6) v1.2.16.v1 外套大类迁移：外套/西装/冲锋衣 → outerwear（不丢数据、幂等）
+case(6, "外套大类迁移：旧三子类归大类无子分类，其他不动，幂等")
+mig_in = [
+    {"id": "m1", "kind": "clothing", "categoryId": "top", "subCategoryId": "top_coat", "name": "大衣", "price": 1},
+    {"id": "m2", "kind": "clothing", "categoryId": "top", "subCategoryId": "top_suit", "name": "西装"},
+    {"id": "m3", "kind": "clothing", "categoryId": "top", "subCategoryId": "top_jacket", "name": "冲锋衣"},
+    {"id": "m4", "kind": "clothing", "categoryId": "top", "subCategoryId": "top_tee", "name": "T恤"},
+    {"id": "m5", "kind": "device", "categoryId": "host", "subCategoryId": "host_phone", "name": "手机"},
+]
+out = serve.migrate_outerwear([dict(x) for x in mig_in])
+by = {x["id"]: x for x in out}
+assert by["m1"]["categoryId"] == "outerwear" and by["m1"]["subCategoryId"] == "", "外套应归大类无子分类: %r" % by["m1"]
+assert by["m2"]["categoryId"] == "outerwear" and by["m2"]["subCategoryId"] == "", "西装应归大类"
+assert by["m3"]["categoryId"] == "outerwear" and by["m3"]["subCategoryId"] == "", "冲锋衣应归大类"
+assert by["m1"].get("name") == "大衣" and by["m1"].get("price") == 1, "迁移不得动其他字段（铁律）"
+assert by["m4"]["subCategoryId"] == "top_tee", "T恤等非目标子类不得动"
+assert by["m5"]["categoryId"] == "host", "非衣橱物品不得动"
+assert serve.migrate_outerwear(out) == out, "迁移必须幂等"
+ok(6)
+
+print("========== taxonomy-guard：6 项全部通过 ==========")
