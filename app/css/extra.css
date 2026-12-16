@@ -1183,6 +1183,35 @@
 .home-mini-val { font-size: 17px; font-weight: 700; margin-top: 2px; }
 .home-mini-val.out { color: #ff3b30; }
 .home-mini-val.in { color: #34c759; }
+/* 顶部常驻（v1.2.16.v1 五稿）：票据/衣橱/生活（含数码）下滑时页头与筛选行吸顶。
+   · 静止态与普通页完全同位（不加 padding-top——四稿曾把标题压低 22px，与其他页不齐）
+   · ::before 补齐上方 22px 面板留白：滚动时"上面都遮住"，且不动布局
+   · 背景下缘透明 14px/4px = 遮盖距离收窄；几何恒定不变高 → 滚动零抖动
+     （四稿的 .stuck 动态改 padding 引发回流抖动，已整体移除） */
+.page-head.head-fixed {
+  position: sticky; top: 0; z-index: 40;
+  margin-bottom: 0; padding-bottom: 22px;
+  background: linear-gradient(var(--panel) calc(100% - 14px), transparent calc(100% - 14px));
+}
+.page-head.head-fixed::before {
+  content: ''; position: absolute; left: 0; right: 0; top: -22px; height: 22px;
+  background: var(--panel);
+}
+.page-head.head-fixed + .filter-bar {
+  position: sticky; top: 54px; z-index: 39; /* 54 = 页头全高（32 标题 + 22 间距） */
+  margin-bottom: 0; padding-bottom: 12px;
+  background: linear-gradient(var(--panel) calc(100% - 4px), transparent calc(100% - 4px));
+}
+
+/* 表单下拉与应用既有下拉（.cal-jump select）同规格：自定义箭头右内缩 12px、留出右侧内边距
+   （原生箭头贴最右，与其他控件的图标节奏不一致） */
+.form-grid select {
+  appearance: none; -webkit-appearance: none;
+  padding-right: 34px;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2386868b' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+  background-repeat: no-repeat; background-position: right 12px center;
+}
+
 /* 打卡状态徽章对（v1.2.9）：与金额大字同高；绿胶囊=已打 ✓、灰胶囊=未打 */
 .home-mini-val.ck-pills { display: flex; gap: 8px; align-items: center; margin-top: 4px; }
 .ck-pill {

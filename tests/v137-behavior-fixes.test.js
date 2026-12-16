@@ -60,10 +60,10 @@ async function main() {
     segD.value = '20'; segD.dispatchEvent(new w.Event('input', { bubbles: true }));
     // 不触发 blur、不点别处——保存路径读到的必须是新日期（旧实现存旧值）
     assert(buy.value === '2026-05-20', '同步提交后值应为 2026-05-20，实为 ' + buy.value);
-    // 方向键微调也同步
+    // v1.2.16.v1 二稿：弹窗内方向键=框间跳转，日期段微调已按用户拍板移除
     segD.focus();
     segD.dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
-    assert(buy.value === '2026-05-21', '↑微调应同步提交 2026-05-21，实为 ' + buy.value);
+    assert(buy.value === '2026-05-20', '弹窗内 ↑ 不再微调日期段，实为 ' + buy.value);
     lastModal(doc).querySelector('[data-x=c]').click();
     console.log('PASS 2. ' + cur);
   }

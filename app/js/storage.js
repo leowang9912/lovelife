@@ -124,6 +124,21 @@ window.Storage = (function () {
   }
 
   /* ---------- 数据读写 ---------- */
+  /* 分类树静默刷新（v1.2.16.v1）：长驻页面的内存分类会随时间过期——
+     打开表单/列表前拉最新分类，保证"下次打开必见新分类"。返回是否发生变化 */
+  async function refreshCategories() {
+    if (!db) return false;
+    try {
+      const before = JSON.stringify(db.categories || {});
+      const r = await api('/api/db?acc=' + encodeURIComponent(accId()));
+      const raw = await r.json();
+      if (raw && raw.categories) db.categories = raw.categories;
+      return JSON.stringify(db.categories || {}) !== before;
+    } catch (e) {
+      return false; // 拿不到就沿用内存里的，不打断操作
+    }
+  }
+
   async function loadAll(forceAcc) {
     const useAcc = forceAcc || accId();
     const r = await api('/api/db?acc=' + encodeURIComponent(useAcc));
@@ -2503,7 +2518,7 @@ window.Storage = (function () {
     deleteAccount: deleteAccount, selectAccount: selectAccount,
     setDataRoot: setDataRoot, accId: accId,
     getDB: getDB, onChange: onChange, onAccountChange: onAccountChange,
-    loadAll: loadAll, persist: persist,
+    loadAll: loadAll, refreshCategories: refreshCategories, persist: persist,
     uploadBlob: uploadBlob, saveImages: saveImages, saveImage: saveImage,
     compressImage: compressImage, getImageURL: getImageURL,
     exportBackup: exportBackup, importBackup: importBackup,

@@ -91,6 +91,45 @@ window.UI = (function () {
       close();
     };
     document.addEventListener('keydown', keyHandler);
+    // 弹窗内方向键=纯粹的框间跳转（v1.2.16.v1 三稿）：↑/←=上一框、↓/→=下一框，
+    // 严格按表单顺序（用户反馈空间跳转"混乱无序"）；无数字加减/日期微调/下拉换项特例。
+    // 多行文本框保留原生光标移动；日期三段视为一框
+    wrap.addEventListener('keydown', function (e) {
+      if (e.isComposing || e.keyCode === 229) return;
+      if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown' && e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      const t = e.target;
+      if (!t || !t.matches) return;
+      if (t.tagName === 'TEXTAREA' || t.isContentEditable) return;
+      if (!t.matches('input, select')) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const list = Array.prototype.filter.call(
+        wrap.querySelectorAll('input:not([type=hidden]), select'),
+        function (el) {
+          if (el.disabled || el.readOnly) return false;
+          if (el.type === 'file') return false; // 文件选择框不参与跳转
+          // 日期三段视为一框：只留首段作停靠点（月/日段不单独停留）
+          if (el.classList && el.classList.contains('dp-seg-p') && el.getAttribute('data-seg') !== 'y') return false;
+          // 只跳可见框（隐藏分区/未展示字段不参与，防"跳进虚空"的截断感）
+          for (let n = el; n && n !== wrap.parentNode; n = n.parentElement) {
+            if (n.hidden) return false;
+            const cs = getComputedStyle(n);
+            if (cs.display === 'none' || cs.visibility === 'hidden') return false;
+          }
+          return true;
+        });
+      let cur = t, i = list.indexOf(cur);
+      if (i < 0 && t.classList && t.classList.contains('dp-seg-p')) {
+        const segWrap = t.closest ? t.closest('.dp-seg') : null;
+        cur = (segWrap && segWrap.querySelector('[data-seg=y]')) || t;
+        i = list.indexOf(cur);
+      }
+      if (i < 0) return;
+      const next = list[i + (e.key === 'ArrowDown' || e.key === 'ArrowRight' ? 1 : -1)];
+      if (!next) return;
+      next.focus();
+      if (next.tagName === 'INPUT' && next.select) { try { next.select(); } catch (err) {} }
+    }, true);
     if (opts.onMount) opts.onMount(wrap, close);
     wrap.__modalClose = close;
     return { close: close, el: wrap };

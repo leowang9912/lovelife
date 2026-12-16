@@ -92,6 +92,10 @@ window.Views = (function () {
   })();
 
   function items(root, kind) {
+    // 分类树防过期（v1.2.16.v1）：先按内存渲染，后台刷新；分类有变再重绘一次（changed=false 即停）
+    S.refreshCategories().then(function (changed) {
+      if (changed && root && root.isConnected !== false) items(root, kind);
+    });
     const fs = filterStateOf(kind);
     itemState.kind = kind;
     const db = S.getDB();
@@ -129,7 +133,7 @@ window.Views = (function () {
     const icons = { digital: 'gamepad-2', clothing: 'shirt' };
 
     root.innerHTML =
-      '<div class="page-head"><h2>' + titles[kind] + '</h2><div class="page-actions">' +
+      '<div class="page-head head-fixed"><h2>' + titles[kind] + '</h2><div class="page-actions">' +
       (kind === 'clothing' ? '<button class="btn btn-ghost" id="btn-outfit-looks">' + UI.icon('layers', 14) + ' 穿搭组合</button>' : '') +
       '<button class="btn btn-primary" id="btn-add-item">' + UI.icon('plus', 14) + ' 记' + (kind === 'digital' ? '数码' : '衣服') + '</button></div></div>' +
       '<div class="filter-bar">' +
@@ -271,6 +275,10 @@ window.Views = (function () {
 
   /* ---------- 编辑器 ---------- */
   function openItemEditor(id, kind) {
+    // 分类树防过期（v1.2.16.v1）：长驻页面内存分类会旧——开表单前拉最新分类再开
+    S.refreshCategories().then(function () { openItemEditorNow(id, kind); });
+  }
+  function openItemEditorNow(id, kind) {
     const db = S.getDB();
     let item;
     if (id) {
