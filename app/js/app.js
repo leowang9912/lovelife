@@ -5,7 +5,7 @@ window.App = (function () {
 
   /* 前端资源版本：与 version.json 的程序版本分开校验。
      两者不一致 = 更新只换了一半（如 exe 新但 app/ 旧），设置页会提示手动覆盖。 */
-  const FRONTEND_VERSION = "1.2.16.v1";
+  const FRONTEND_VERSION = "1.3.0";
 
   let current = 'home'; // 默认首屏=我的主页（v1.1.2）
   let booted = false;
@@ -19,6 +19,7 @@ window.App = (function () {
     { id: 'life', label: '我的生活', icon: 'heart' },
     { id: 'wallet', label: '我的钱袋', icon: 'wallet' },
     { id: 'tickets', label: '我的票据', icon: 'ticket' },
+    { id: 'plans', label: '人生计划', icon: 'target' },
     { id: 'outfits', label: '穿搭日历', icon: 'calendar-days' },
     { id: 'food', label: '美食日历', icon: 'utensils' },
     { id: 'settings', label: '设置', icon: 'settings' }
@@ -79,9 +80,20 @@ window.App = (function () {
     if (window.HomeView && window.HomeView.resetState) window.HomeView.resetState();
     if (window.TimelineView && window.TimelineView.resetState) window.TimelineView.resetState();
     if (window.TicketsView && window.TicketsView.resetState) window.TicketsView.resetState();
+    if (window.PlansView && window.PlansView.resetState) window.PlansView.resetState();
     if (window.SettingsView && window.SettingsView.resetState) window.SettingsView.resetState();
   }
   S.onAccountChange(resetModuleStates);
+
+  /* v1.3.0 二期：数据变更订阅——人生计划页打开时，任何域落盘后无弹窗则刷新主区
+     （打卡↔计划同步的视图侧闭环：习惯页/首页打卡后计划页数字即时联动）。
+     去抖防连环刷新；只在计划页在屏时触发（不动其他页录入） */
+  S.onChange(U.debounce(function () {
+    try {
+      if (window.UI && UI.anyOpenModal && UI.anyOpenModal()) return;
+      if (document.querySelector('.pl-bar') && document.getElementById('app')) refresh();
+    } catch (e) { /* 刷新失败不影响主流程 */ }
+  }, 250));
 
   /* ---------- 启动页 / 账号选择（横向一排） ---------- */
   function avatarPickerHTML(current) {
@@ -233,6 +245,7 @@ window.App = (function () {
     else if (current === 'life') window.LifeView.render(main);
     else if (current === 'wallet') window.WalletView.render(main);
     else if (current === 'tickets') window.TicketsView.render(main);
+      else if (current === 'plans') window.PlansView.render(main);
     else if (current === 'outfits') window.Views.outfits(main);
     else if (current === 'food') window.FoodView.render(main);
     else if (current === 'settings') window.SettingsView.render(main);

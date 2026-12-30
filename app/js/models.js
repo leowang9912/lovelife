@@ -611,6 +611,93 @@ window.Models = (function () {
     return errs;
   }
 
+
+  /* ===== 人生计划（v1.3.0）：目标进度推导（含打卡联动/阶段汇总）=====
+     打卡计数模式的 current=手动基值(goal.current)+周期内打卡数（实时推导）：
+     check 型=打卡天数、count 型=次数求和；撤销打卡自动回落，无需回滚。
+     习惯删除/换绑不影响推导（找不到习惯按 0 计，展示层提示）。
+     阶段汇总（v1.3.0 增强）：有子目标（parentId 挂接）时，父进度=基值+Σ子目标当前值
+     （percent 型父=子目标 pct 平均）；父自身 habitId/progress 推导停用防双计。 */
+  function planChildren(db, goal) {
+    if (!goal || !goal.id) return [];
+    return (((db || {}).plans || {}).goals || []).filter(function (g) { return g && g.parentId === goal.id; });
+  }
+  // 全部后代（递归）：年→季→月三层时轨迹合并要含孙级（六期：月轨迹须进年详情）
+  function planDescendants(db, goal, _depth) {
+    const depth = _depth || 0;
+    if (depth >= 10 || !goal || !goal.id) return []; // 防脏数据成环
+    const out = [];
+    planChildren(db, goal).forEach(function (k) {
+      out.push(k);
+      planDescendants(db, k, depth + 1).forEach(function (x) { out.push(x); });
+    });
+    return out;
+  }
+  function planParent(db, goal) {
+    const pid = goal && goal.parentId;
+    if (!pid) return null;
+    return (((db || {}).plans || {}).goals || []).filter(function (g) { return g && g.id === pid; })[0] || null;
+  }
+  function planHabitCount(db, goal) {
+    const hab = (goal && goal.habitId) || '';
+    if (!hab) return 0;
+    const log = (((db || {}).habits || {}).log || {})[hab];
+    if (!log) return 0;
+    const r = U.periodRange(goal.period, goal.periodKey);
+    if (!r) return 0;
+    const def = (((db || {}).habits || {}).defs || []).filter(function (h) { return h && h.id === hab; })[0];
+    const isCount = def && def.type === 'count';
+    let n = 0;
+    Object.keys(log).forEach(function (d) {
+      const t = U.parseDate(d);
+      if (!t || t < r.start || t > r.end) return;
+      const v = log[d];
+      n += isCount ? (typeof v === 'number' ? v : (v ? 1 : 0)) : (v ? 1 : 0);
+    });
+    return n;
+  }
+  /* 统一取进度：{ pct, current, target, unit, text, habitCount }
+     v1.3.0 二期：pct 只钳下限——超额完成如实显示（120%），不截 100 */
+  function planProgress(db, goal, _depth) {
+    const g = goal || {};
+    const mode = g.mode || 'percent';
+    const depth = _depth || 0;
+    // 阶段汇总：有子目标即聚合（递归各自推导；depth 防脏数据成环）
+    const kids = depth < 10 ? planChildren(db, g) : [];
+    if (kids.length) {
+      if (mode === 'percent') {
+        // 三期：基值参与进度（解挂/删阶段折入的累计不再被吞）——pct = 基值 + 阶段均值
+        const base = Number(g.current) || 0;
+        const avg = kids.reduce(function (s, k) { return s + planProgress(db, k, depth + 1).pct; }, 0) / kids.length;
+        const pct = Math.max(0, base + avg);
+        return { pct: pct, current: pct, target: 100, unit: '%', text: Math.round(pct) + '%', habitCount: 0, base: base };
+      }
+      // 聚合目标值 = Σ阶段目标（派生，阶段增删改即时回流——二期）
+      const target = kids.reduce(function (s, k) { return s + (Number(k.target) || 0); }, 0);
+      const base = Number(g.current) || 0;
+      const cur = base + kids.reduce(function (s, k) {
+        return s + planProgress(db, k, depth + 1).current;
+      }, 0);
+      const pct = target > 0 ? Math.max(0, cur / target * 100) : (cur > 0 ? 100 : 0);
+      return { pct: pct, current: cur, target: target, unit: g.unit || '', text: cur + '/' + target + ' ' + (g.unit || ''), habitCount: 0, base: base };
+    }
+    if (mode === 'percent') {
+      const pct = Math.max(0, Number(g.progress) || 0);
+      return { pct: pct, current: pct, target: 100, unit: '%', text: Math.round(pct) + '%', habitCount: 0, base: 0 };
+    }
+    const target = Number(g.target) || 0;
+    if (mode === 'checkin') {
+      const hc = planHabitCount(db, g);
+      const cur = (Number(g.current) || 0) + hc;
+      const pct = target > 0 ? Math.max(0, cur / target * 100) : (cur > 0 ? 100 : 0);
+      return { pct: pct, current: cur, target: target, unit: g.unit || '次', text: cur + '/' + target + ' ' + (g.unit || '次'), habitCount: hc, base: Number(g.current) || 0 };
+    }
+    const cur = Number(g.current) || 0;
+    const pct = target > 0 ? Math.max(0, cur / target * 100) : (cur > 0 ? 100 : 0);
+    return { pct: pct, current: cur, target: target, unit: g.unit || '', text: cur + '/' + target + ' ' + (g.unit || ''), habitCount: 0, base: 0 };
+  }
+  function planDone(p) { return !!(p && p.target > 0 && p.current >= p.target); }
+
   return {
     defaultCategories: defaultCategories, defaultSettings: defaultSettings, emptyDB: emptyDB,
     defaultWalletCats: defaultWalletCats,
@@ -623,6 +710,8 @@ window.Models = (function () {
     lifeStatus: lifeStatus, expiryList: expiryList, emptyList: emptyList, foodStats: foodStats, idleDaysOf: idleDaysOf,
     walletStats: walletStats, useEndDate: useEndDate,
     summary: summary, lastWearDate: lastWearDate,
+    planHabitCount: planHabitCount, planProgress: planProgress, planDone: planDone,
+    planChildren: planChildren, planParent: planParent, planDescendants: planDescendants,
     validateItem: validateItem, validateFood: validateFood
   };
 })();

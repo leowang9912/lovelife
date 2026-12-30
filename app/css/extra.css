@@ -1186,19 +1186,19 @@
 /* 顶部常驻（v1.2.16.v1 五稿）：票据/衣橱/生活（含数码）下滑时页头与筛选行吸顶。
    · 静止态与普通页完全同位（不加 padding-top——四稿曾把标题压低 22px，与其他页不齐）
    · ::before 补齐上方 22px 面板留白：滚动时"上面都遮住"，且不动布局
-   · 背景下缘透明 14px/4px = 遮盖距离收窄；几何恒定不变高 → 滚动零抖动
-     （四稿的 .stuck 动态改 padding 引发回流抖动，已整体移除） */
+   · 七期：背景下缘改全实底——旧渐变下缘 14px 半透明，下翻时概览内容从页头与
+     吸顶导航条之间的缝里漏出；实底后页头 0~59px 全遮，与 top:54px 的导航条叠接无缝 */
 .page-head.head-fixed {
   position: sticky; top: 0; z-index: 40;
   margin-bottom: 0; padding-bottom: 22px;
-  background: linear-gradient(var(--panel) calc(100% - 14px), transparent calc(100% - 14px));
+  background: var(--panel);
 }
 .page-head.head-fixed::before {
   content: ''; position: absolute; left: 0; right: 0; top: -22px; height: 22px;
   background: var(--panel);
 }
 .page-head.head-fixed + .filter-bar {
-  position: sticky; top: 54px; z-index: 39; /* 54 = 页头全高（32 标题 + 22 间距） */
+  position: sticky; top: 59px; z-index: 39; /* 七期：59 = 页头实测全高，紧贴零缝（原 54 留 5px 缝） */
   margin-bottom: 0; padding-bottom: 12px;
   background: linear-gradient(var(--panel) calc(100% - 4px), transparent calc(100% - 4px));
 }
@@ -2873,3 +2873,111 @@ input.dp-input:disabled { cursor: default; color: var(--text-3); background: #f2
 
 /* 票面照片区标题行（label 与识别按钮分置两端，v1.2.6 减负） */
 .tk-img-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+
+/* ===== 人生计划（v1.3.0）：进度环目标卡（与倒计时卡/统计同设计语言） ===== */
+.pl-bar { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.pl-key { font: var(--f-body-m); min-width: 110px; text-align: center; }
+.pl-overview { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 8px; }
+.pl-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 12px; }
+.pl-card {
+  padding: 14px 16px; border-radius: var(--r-xl);
+  background: #fff; border: 1px solid var(--line-soft); box-shadow: var(--shadow-card);
+  transition: box-shadow var(--t-base) var(--ease-out), transform var(--t-base) var(--ease-out);
+}
+.pl-card:hover { transform: translateY(-1px); box-shadow: var(--shadow-md); }
+.pl-card.done { opacity: .78; }
+.pl-card-main { display: flex; gap: 14px; align-items: center; }
+.pl-ring { flex: none; }
+.pl-ring text { fill: var(--text); font-family: var(--font); }
+.pl-info { min-width: 0; flex: 1; }
+/* 七期：主动按键挪进徽章行右对齐（编辑改铅笔图标）——卡片底部不再空一大片 */
+.pl-tags-row { display: flex; align-items: center; gap: 8px; margin-bottom: 4px; }
+.pl-tags { display: flex; gap: 4px; flex-wrap: wrap; flex: 1; min-width: 0; }
+.pl-title {
+  font: var(--f-body-m); color: var(--text); font-weight: 600;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.pl-sub { font: var(--f-cap); color: var(--text-2); margin-top: 2px; }
+.pl-log-line { margin-top: 3px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pl-actions { display: flex; gap: 6px; flex: none; align-items: center; }
+.pl-actions .pl-edit-ic { padding: 5px 7px; line-height: 1; }
+.pl-log { max-height: 160px; overflow: auto; padding-right: 4px; }
+.pl-log-row { padding: 3px 0; border-bottom: 1px dashed var(--line-soft); }
+/* 五期：轨迹头部 flex 布局（标题+按钮不再叠压） */
+.pl-log-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 2px; }
+.pl-log-head .f-label { margin: 0; }
+@media (max-width: 820px) { .pl-overview { grid-template-columns: 1fr 1fr; } }
+
+/* 人生计划 · 首页速览行 */
+.pl-brief-row { display: flex; align-items: center; gap: 8px; padding: 5px 0; cursor: pointer; }
+.pl-brief-row:hover .pl-brief-title { color: var(--accent); }
+.pl-brief-title { font: var(--f-body-2); color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 45%; }
+.pl-brief-bar { flex: 1; height: 6px; border-radius: 999px; background: #eef0f4; overflow: hidden; }
+.pl-brief-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+.pl-brief-pct { font: var(--f-cap-m); color: var(--text-2); min-width: 34px; text-align: right; }
+
+/* 人生计划 · 阶段条（二期）：短标签 + 迷你进度条，绝不撑爆卡片 */
+.pl-stages { display: flex; gap: 5px; align-items: center; flex-wrap: wrap; margin-top: 6px; }
+.pl-stage-chip {
+  display: inline-flex; align-items: center; gap: 5px;
+  font: var(--f-cap-m); color: var(--text-2); border: 1px solid var(--line-soft);
+  border-radius: 999px; padding: 2px 9px; background: var(--panel); cursor: pointer;
+  max-width: 132px;
+}
+.pl-stage-chip:hover { color: var(--accent); border-color: var(--accent); }
+.pl-stage-chip.done { color: #248a3d; border-color: #248a3d44; }
+.pl-stage-k { font-weight: 600; flex: none; }
+.pl-stage-bar { flex: 1; min-width: 22px; height: 4px; border-radius: 999px; background: #eef0f4; overflow: hidden; }
+.pl-stage-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
+.pl-stage-chip.done .pl-stage-fill { background: #248a3d; }
+.pl-stage-pct { flex: none; min-width: 26px; text-align: right; }
+/* 人生计划 · 阶段管理清单（二期） */
+.st-head { display: flex; gap: 10px; padding: 2px 0 4px; }
+.st-head span:first-child { width: 44px; }
+.st-row .st-key { width: 44px; flex: none; font: var(--f-cap-m); color: var(--text-2); font-weight: 600; }
+.st-row .st-target { width: 84px; flex: none; }
+.st-list { display: flex; flex-direction: column; gap: 4px; }
+.st-item { display: flex; align-items: center; gap: 8px; padding: 5px 0; border-bottom: 1px dashed var(--line-soft); }
+.st-item:last-child { border-bottom: none; }
+.st-jump {
+  flex: none; border: 1px solid var(--line-soft); border-radius: 999px; padding: 1px 9px;
+  background: var(--panel); cursor: pointer;
+}
+.st-jump:hover { color: var(--accent); border-color: var(--accent); }
+.st-title { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font: var(--f-body-2); }
+.st-bar { width: 72px; flex: none; }
+.st-val { flex: none; width: 72px; text-align: right; }
+.st-edit { width: 72px; flex: none; min-height: 0 !important; height: 28px !important; font-size: 12px; }
+/* 人生计划 · 类别筛选下拉（增强） */
+.pl-cat-filter {
+  height: 30px; border-radius: var(--r-sm); border: 1px solid var(--line-soft);
+  background: var(--panel); color: var(--text); font: var(--f-cap-m); padding: 0 26px 0 10px;
+}
+/* 上级徽章可点跳转（三期：长标题截断） */
+.tag.tag-link { cursor: pointer; max-width: 160px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; display: inline-block; vertical-align: bottom; }
+.tag.tag-link:hover { color: var(--accent); border-color: var(--accent); }
+/* 六期：卡片操作按钮悬停显现（平时只留卡片内容） */
+.pl-actions { opacity: 0; transition: opacity var(--t-base) var(--ease-out); }
+.pl-card:hover .pl-actions,
+.pl-card:focus-within .pl-actions { opacity: 1; }
+/* 六期：详情轨迹条目操作键悬停显现 */
+#lg-list .tm-row [data-lg-toggle],
+#lg-list .tm-row [data-lg-del] { opacity: 0; transition: opacity var(--t-base) var(--ease-out); }
+#lg-list .tm-row:hover [data-lg-toggle],
+#lg-list .tm-row:hover [data-lg-del],
+#lg-list .tm-row:focus-within [data-lg-toggle],
+#lg-list .tm-row:focus-within [data-lg-del] { opacity: 1; }
+/* 阶段条「+N」占位（不带交互） */
+.pl-stage-chip.more { cursor: default; color: var(--text-2); }
+/* 三期：pl-bar 吸顶（同 filter-bar 口径，滚两屏后筛选/翻期仍可达）
+   七期：top 54→59 紧贴页头实底，下翻零缝 */
+.head-fixed + .pl-bar {
+  position: sticky; top: 59px; z-index: 29;
+  background: var(--panel);
+  padding-top: 8px;
+}
+.head-fixed + .pl-bar::before {
+  content: ''; position: absolute; left: 0; right: 0; bottom: -14px; height: 14px;
+  background: linear-gradient(to bottom, rgba(255,255,255,1), rgba(255,255,255,0));
+  pointer-events: none;
+}

@@ -155,6 +155,7 @@ window.Storage = (function () {
       todos: raw.todos && typeof raw.todos === 'object' ? raw.todos : { defs: [], done: {} },
       timeline: normTimeline(raw.timeline),
       tickets: normTickets(raw.tickets),
+      plans: normPlans(raw.plans),
       categories: raw.categories || M.defaultCategories(),
       settings: Object.assign(M.defaultSettings(), raw.settings || {}),
       wallet: Object.assign({
@@ -261,6 +262,11 @@ window.Storage = (function () {
     if (!scope || scope === 'tickets') {
       const tk = db.tickets || {};
       push('tickets', { items: tk.items || [], types: tk.types || [] });
+    }
+    if (!scope || scope === 'plans') {
+      const pl = db.plans || {};
+      // allowEmpty 顶层传递（同 todos）：删光/清空是显式意图，过 serve 空覆盖保护（#14）
+      push('plans', { goals: pl.goals || [], cats: pl.cats || [] }, (opts && opts.allowEmpty) ? { allowEmpty: true } : null);
     }
     if (!scope || scope === 'settings') {
       jobs.push({
@@ -658,12 +664,28 @@ window.Storage = (function () {
      「首次播种」只对真正的新账号生效，删光后重启不得被预设三例复活。
      预设墓碑（v1.1.9 拍板 5）：删除的预设 id 记 settings.habitPresetGone 并落盘——
      被删的预设（无论转正与否）重启后不得被播种复活；未交互的预设不受影响。
+     进度折入（v1.3.0 #16）：绑定目标的累计打卡在删 log 前折入 current 基值——
+     徽章承诺「进度冻结」，不得让已累计进度随删习惯蒸发；落盘失败一并回滚折入值。
      落盘失败回滚 defs/log/标记 */
   function removeHabitDef(id) {
     const h = db.habits || (db.habits = { defs: [], log: {} });
     const idx = h.defs.findIndex(function (d) { return d.id === id; });
     const removed = idx >= 0 ? h.defs[idx] : null;
     const removedLog = h.log[id];
+    // 先算后删：planHabitCount 依赖 log[habitId]，删除前把各绑定目标的累计值折入基值
+    const folded = [];
+    if (removedLog && db.plans && Array.isArray(db.plans.goals)) {
+      db.plans.goals.forEach(function (g) {
+        if (g && g.mode === 'checkin' && g.habitId === id) {
+          const n = M.planHabitCount(db, g);
+          if (n > 0) {
+            folded.push({ g: g, prev: g.current, prevUpd: g.updatedAt });
+            g.current = (Number(g.current) || 0) + n;
+            g.updatedAt = Date.now();
+          }
+        }
+      });
+    }
     h.defs = h.defs.filter(function (d) { return d.id !== id; });
     delete h.log[id];
     const cleared = !h.defs.length;
@@ -676,10 +698,12 @@ window.Storage = (function () {
       if (gone.indexOf(id) < 0) { gone.push(id); tombAdded = true; }
     }
     const jobs = [persist('habits')];
+    if (folded.length) jobs.push(persist('plans')); // 折入了基值，随本次一并落盘
     if ((cleared && prevFlag !== true) || tombAdded) jobs.push(persist('settings'));
     return Promise.all(jobs).catch(function (e) {
       if (removed) h.defs.splice(Math.min(idx, h.defs.length), 0, removed);
       if (removedLog) h.log[id] = removedLog;
+      folded.forEach(function (f) { f.g.current = f.prev; f.g.updatedAt = f.prevUpd; }); // 折入回滚（不产生幽灵基值）
       if (cleared && db.settings) db.settings.habitSeeded = prevFlag;
       if (tombAdded && db.settings) {
         if (prevGone) db.settings.habitPresetGone = prevGone;
@@ -710,7 +734,11 @@ window.Storage = (function () {
     return persist('habits').then(function (r) {
       // v1.2.0 双向联动：习惯打卡 ↔ 勾选「同步到习惯打卡」的待办
       const sync = syncTodoFromHabit(habitId, key, wrote === true);
-      return sync ? sync.then(function () { return r; }) : r;
+      // v1.3.0 二期：打卡↔计划同步（轨迹+自动完成），任何入口打卡都落计划。
+      // 同步失败不连带回滚习惯打卡（habits 已落盘成功，回滚会造成内存/盘分歧）——
+      // syncPlanLogs 自带轨迹回滚，失败即无幽灵轨迹；三期：失败提示一次不再静默
+      const planSync = syncPlanLogs(habitId, key, wrote === true ? 1 : -1).catch(planSyncWarn);
+      return Promise.all([sync || Promise.resolve(), planSync]).then(function () { return r; });
     }).catch(function (e) {
       const m2 = h.log[habitId];
       const cur = m2 ? m2[key] : undefined;
@@ -746,7 +774,10 @@ window.Storage = (function () {
     return persist('habits').then(function (r) {
       // v1.2.0 双向联动：计数习惯打卡 ↔ 关联待办（toggleHabit 之外的另一入口）
       const sync = syncTodoFromHabit(habitId, key, wrote > 0);
-      return sync ? sync.then(function () { return r; }) : r;
+      // v1.3.0 二期：打卡↔计划同步（计次 Δ=新-旧）；同步失败不连带回滚（同 toggleHabit）
+      const old = typeof prev === 'number' ? prev : (prev ? 1 : 0);
+      const planSync = syncPlanLogs(habitId, key, (typeof wrote === 'number' ? wrote : (wrote ? 1 : 0)) - old).catch(planSyncWarn);
+      return Promise.all([sync || Promise.resolve(), planSync]).then(function () { return r; });
     }).catch(function (e) {
       const m2 = h.log[habitId];
       const cur = m2 ? m2[key] : undefined;
@@ -769,6 +800,84 @@ window.Storage = (function () {
   function habitCountOf(habitId, dateStr) {
     const v = ((db.habits || {}).log || {})[habitId] && ((db.habits || {}).log || {})[habitId][dateStr];
     return typeof v === 'number' ? v : (v ? 1 : 0);
+  }
+
+  /* 轨迹同步失败提示（三期）：习惯打卡已成功、仅计划侧轨迹/状态没跟上——
+     一次性 toast 让用户有感知（进度数值不受影响，planHabitCount 实时推导） */
+  function planSyncWarn() {
+    try {
+      if (window.UI && window.UI.toast) window.UI.toast('打卡成功，但计划轨迹同步失败（进度数值不受影响）', 'info');
+    } catch (e) { /* 无 UI 环境（测试）静默 */ }
+  }
+
+  /* ===== 打卡↔计划同步引擎（v1.3.0 二期）=====
+     习惯打卡/撤销后自动同步到绑定该习惯的计划目标：追加轨迹（打卡 +1/撤销打卡）+
+     达标自动完成/撤销回退。只对期次窗口含该日的**叶子目标**生效——
+     聚合父目标由阶段汇总推导（不直记防双计）；拆分阶段继承习惯绑定后，
+     打卡自动落进当天所在阶段（planHabitCount 按阶段自身窗口计数）。
+     任何入口（习惯页/首页/计划页）打卡都走这里——计划页 doCheckin 不再自写轨迹。 */
+  function syncPlanLogs(habitId, dateStr, delta) {
+    if (!habitId || !delta) return Promise.resolve(); // Δ=0（计次设定同值）不产生轨迹
+    const day = dateStr || U.todayStr();
+    const t = U.parseDate(day);
+    if (!t) return Promise.resolve();
+    const p = plans();
+    const touched = [];
+    p.goals.forEach(function (g) {
+      if (!g || g.mode !== 'checkin' || g.habitId !== habitId) return;
+      if (M.planChildren(db, g).length) return; // 聚合父不直记（阶段各自记）
+      const r = U.periodRange(g.period, g.periodKey);
+      if (!r || t < r.start || t > r.end) return; // 该日须在目标期次窗口内
+      const prev = { logLen: g.log.length, status: g.status, doneAt: g.doneAt, upd: g.updatedAt };
+      const pp = M.planProgress(db, g); // habits 域已先写，此处推导含新打卡
+      // 五期轨迹语义：只记「增加」（何时+增量）——撤销/减少不入轨迹，只回退状态
+      if (delta > 0) {
+        g.log.push({
+          t: localStamp(), value: delta,
+          note: '打卡', auto: true, hidden: false
+        });
+        // 轨迹折叠（同 savePlan 口径）
+        if (g.log.length > 200) {
+          const drop = g.log.length - 100;
+          g.log = [{
+            t: g.log[drop] ? g.log[drop].t : localStamp(),
+            value: 0, note: '更早 ' + drop + ' 次更新已折叠', auto: true, hidden: false
+          }].concat(g.log.slice(-100));
+        }
+      }
+      // 达标自动完成 / 撤销回退（显式更新点，语义同 doCheckin 钩子）
+      if (delta > 0 && g.status === 'active' && M.planDone(pp)) {
+        g.status = 'done'; g.doneAt = Date.now();
+      } else if (delta < 0 && g.status === 'done' && g.doneAt && !M.planDone(pp)) {
+        g.status = 'active'; g.doneAt = 0;
+      }
+      g.updatedAt = Date.now();
+      touched.push({ g: g, prev: prev });
+    });
+    if (!touched.length) return Promise.resolve();
+    // 达标链：叶子达标后沿父链向上聚合自动完成
+    touched.forEach(function (x) { maybeDoneUp(x.g); });
+    return persist('plans').catch(function (e) {
+      // 回滚内存（铁律：不产生幽灵轨迹/幽灵状态）
+      touched.forEach(function (x) {
+        x.g.log = x.g.log.slice(0, x.prev.logLen);
+        x.g.status = x.prev.status; x.g.doneAt = x.prev.doneAt; x.g.updatedAt = x.prev.upd;
+      });
+      throw e;
+    });
+  }
+
+  /* 达标链（二期）：目标达标 → 沿 parent 链向上，聚合达标即自动完成（手动 done 不翻） */
+  function maybeDoneUp(g) {
+    const p = plans();
+    let walk = g && g.parentId ? p.goals.filter(function (x) { return x.id === g.parentId; })[0] : null;
+    let guard = 0;
+    while (walk && guard++ < 10) {
+      if (walk.status === 'active' && M.planDone(M.planProgress(db, walk))) {
+        walk.status = 'done'; walk.doneAt = Date.now(); walk.updatedAt = Date.now();
+      }
+      walk = walk.parentId ? p.goals.filter(function (x) { return x.id === walk.parentId; })[0] : null;
+    }
   }
 
   /* 手动落盘整个 habits 域（与 saveSettings 同形；载荷经 habitsPayload 过滤 __seed 建议） */
@@ -2491,6 +2600,308 @@ window.Storage = (function () {
     });
   }
 
+  /* ---------- 人生计划（v1.3.0）：目标 + 进度轨迹 ----------
+     打卡计数模式的 current 存"手动基值"，真实进度=基值+周期内打卡数（models.planProgress 推导）。
+     log=进度轨迹：手动更新与打卡自动各记一条（auto 标记）；编辑目标不覆轨迹。
+     阶段（增强）：子目标带 parentId 挂父，父进度自动汇总；类别 catId 单选自定义 */
+  const PLAN_CATS = [
+    { id: 'c_work', name: '工作' }, { id: 'c_growth', name: '个人提升' }, { id: 'c_research', name: '科研' },
+    { id: 'c_fun', name: '娱乐' }, { id: 'c_health', name: '健康' }, { id: 'c_life', name: '生活' }
+  ];
+  function normPlans(raw) {
+    const r = raw && typeof raw === 'object' ? raw : {};
+    return {
+      cats: Array.isArray(r.cats) && r.cats.length
+        ? r.cats.filter(function (c) { return c && typeof c === 'object' && c.id; }).map(function (c) {
+          return { id: String(c.id), name: String(c.name || '未命名') };
+        })
+        : PLAN_CATS.map(function (c) { return { id: c.id, name: c.name }; }), // 空/缺省回填预设（同 TICKET_TYPES 口径）
+      goals: Array.isArray(r.goals) ? r.goals.filter(function (g) { return g && typeof g === 'object'; }).map(function (g) {
+        return {
+          id: String(g.id || U.uid()), title: String(g.title || '目标'), note: String(g.note || ''),
+          catId: String(g.catId || ''),
+          parentId: String(g.parentId || ''),
+          period: ['year', 'quarter', 'month', 'week', 'day'].indexOf(g.period) >= 0 ? g.period : 'month',
+          // 三期：缺 periodKey 的导入目标归本期（原来 key='' 在所有期次都隐身）
+          periodKey: String(g.periodKey || U.periodKeyOf(['year', 'quarter', 'month', 'week', 'day'].indexOf(g.period) >= 0 ? g.period : 'month')),
+          mode: ['percent', 'manual', 'checkin'].indexOf(g.mode) >= 0 ? g.mode : 'percent',
+          progress: Math.max(0, Number(g.progress) || 0), // 只钳下限（二期：超 100% 如实存显）
+          target: Number(g.target) || 0, unit: String(g.unit || ''), current: Number(g.current) || 0,
+          habitId: String(g.habitId || ''),
+          deadline: String(g.deadline || ''),
+          status: ['active', 'done', 'abandoned'].indexOf(g.status) >= 0 ? g.status : 'active',
+          doneAt: Math.floor(Number(g.doneAt)) || 0, // 自动完成标记（reconcile 只回退带标记的，手动完成不翻）
+          log: Array.isArray(g.log) ? g.log.filter(function (l) { return l && typeof l === 'object'; }).map(function (l) {
+            return { t: String(l.t || ''), value: Number(l.value) || 0, note: String(l.note || ''), auto: !!l.auto, hidden: !!l.hidden };
+          }) : [],
+          // 时间戳只认盘上数值（缺=0 不改写）——每次加载补 now 会让时间戳逐次漂移（#13）；
+          // 新建目标的 createdAt 由 openEditor 显式赋值
+          createdAt: Math.floor(Number(g.createdAt)) || 0,
+          updatedAt: Math.floor(Number(g.updatedAt)) || 0
+        };
+      }) : []
+    };
+  }
+  function plans() { db.plans = db.plans || normPlans(null); return db.plans; }
+  /* 轨迹时间戳=本地日期时间（YYYY-MM-DDTHH:mm:ss）。
+     toISOString 是 UTC——早上 8 点前 slice(0,10) 会显示成昨天（#12） */
+  function localStamp() {
+    const d = new Date();
+    const p2 = function (n) { return String(n).padStart(2, '0'); };
+    return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()) +
+      'T' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + ':' + p2(d.getSeconds());
+  }
+  /* 保存目标（可带 logEntry 一并追加轨迹——单次落盘保持原子）。
+     五期：logEntry.value=增量（只记增加）；logEntry.t 可自定时间（补录用）；
+     增量≤0 的条目数据层直接拒收（只记增加语义兜底） */
+  function savePlan(goal, logEntry) {
+    const p = plans();
+    const rec = normPlans({ goals: [goal] }).goals[0];
+    if (logEntry && (Number(logEntry.value) || 0) > 0) {
+      rec.log.push({
+        t: String(logEntry.t || localStamp()),
+        value: Number(logEntry.value) || 0,
+        note: String(logEntry.note || ''),
+        auto: !!logEntry.auto,
+        hidden: !!logEntry.hidden
+      });
+    }
+    // 轨迹折叠（v1.3.0 修复）：超 200 条折为「更早 N 次」汇总 + 近 100 条，防无界增长
+    if (rec.log.length > 200) {
+      const drop = rec.log.length - 100;
+      rec.log = [{
+        t: rec.log[drop] ? rec.log[drop].t : localStamp(),
+        value: 0, note: '更早 ' + drop + ' 次更新已折叠', auto: true
+      }].concat(rec.log.slice(-100));
+    }
+    const i = p.goals.findIndex(function (x) { return x.id === rec.id; });
+    const prev = i >= 0 ? p.goals[i] : null;
+    const prevCopy = prev ? JSON.parse(JSON.stringify(prev)) : null;
+    if (i >= 0) p.goals[i] = rec; else p.goals.push(rec);
+    // 种子习惯转正（v1.3.0 #9）：目标绑定即"被交互"，转正随本次落盘——
+    // 否则种子 def 永不进盘，重启后绑定悬空误报「关联习惯已删除」
+    let seedDef = null;
+    if (rec.mode === 'checkin' && rec.habitId) seedDef = materializeHabit(rec.habitId);
+    const jobs = [persist('plans')];
+    if (seedDef) jobs.push(persist('habits'));
+    return Promise.all(jobs).then(function () {
+      // 达标链（二期）：仅**进度更新**（带轨迹）跑自动完成——纯改名/撤销完成等状态保存不触发，
+      // 否则「撤销完成」的 100% 目标会被立刻翻回（撤销必须有效）
+      if (logEntry) {
+        const p2 = plans();
+        const live = p2.goals.filter(function (x) { return x.id === rec.id; })[0];
+        if (live) {
+          maybeDoneUp(live);
+          if (live.status === 'active' && M.planDone(M.planProgress(db, live))) {
+            live.status = 'done'; live.doneAt = Date.now(); live.updatedAt = Date.now();
+          }
+          return persist('plans').then(function () { return live; }).catch(function () { return live; }); // 次要落盘失败不回滚主保存
+        }
+      }
+      return rec;
+    }).catch(function (e) {
+      // 落盘失败回滚内存（与 saveTicket 同口径，铁律：不产生幽灵数据）
+      const j = p.goals.findIndex(function (x) { return x.id === rec.id; });
+      if (j >= 0) {
+        if (prevCopy) p.goals[j] = prevCopy; else p.goals.splice(j, 1);
+      }
+      if (seedDef) seedDef.__seed = true; // 还原建议态
+      throw e;
+    });
+  }
+  /* 删除目标（增强）：删子目标 → 累计折入父基值（父总数不掉，铁律）；
+     删父目标 → 子目标全部解挂转独立（不连坐）；落盘失败整体回滚 */
+  function removePlan(id) {
+    const p = plans();
+    const i = p.goals.findIndex(function (x) { return x.id === id; });
+    if (i < 0) return Promise.resolve();
+    const rec = p.goals[i];
+    // 先算后动：删前把该目标当前值折入父基值（父汇总=基值+Σ子，折入后总数不变）
+    const folded = [];
+    const parent = rec.parentId ? p.goals.filter(function (x) { return x.id === rec.parentId; })[0] : null;
+    if (parent) {
+      const add = M.planProgress(db, rec).current;
+      if (add > 0) {
+        folded.push({ g: parent, prev: parent.current, prevUpd: parent.updatedAt });
+        parent.current = (Number(parent.current) || 0) + add;
+        parent.updatedAt = Date.now();
+      }
+    }
+    // 删父解挂：子目标 parentId 清空转独立
+    const detached = [];
+    p.goals.forEach(function (x) {
+      if (x.parentId === id) {
+        detached.push({ g: x, prevPid: x.parentId, prevUpd: x.updatedAt });
+        x.parentId = '';
+        x.updatedAt = Date.now();
+      }
+    });
+    p.goals.splice(i, 1);
+    // 删光目标是显式意图：allowEmpty 过 serve 空覆盖保护（与 removeTodoDef 同口径）
+    return persist('plans', { allowEmpty: true }).catch(function (e) {
+      p.goals.splice(Math.min(i, p.goals.length), 0, rec);
+      folded.forEach(function (f) { f.g.current = f.prev; f.g.updatedAt = f.prevUpd; });
+      detached.forEach(function (d) { d.g.parentId = d.prevPid; d.g.updatedAt = d.prevUpd; });
+      throw e;
+    });
+  }
+
+  /* ===== 计划类别（增强）：单选自定义，删除归「未分类」（catId=''，同票据类型归默认先例） ===== */
+  function savePlanCat(cat) {
+    const p = plans();
+    const rec = { id: String(cat.id || U.uid()), name: String(cat.name || '').trim() || '未命名' };
+    const i = p.cats.findIndex(function (x) { return x.id === rec.id; });
+    const prev = i >= 0 ? p.cats[i] : null;
+    if (i >= 0) p.cats[i] = rec; else p.cats.push(rec);
+    return persist('plans').then(function () { return rec; }).catch(function (e) {
+      const j = p.cats.findIndex(function (x) { return x.id === rec.id; });
+      if (j >= 0) {
+        if (prev) p.cats[j] = prev; else p.cats.splice(j, 1);
+      }
+      throw e;
+    });
+  }
+  function removePlanCat(id) {
+    const p = plans();
+    const i = p.cats.findIndex(function (x) { return x.id === id; });
+    if (i < 0) return Promise.resolve();
+    const removed = p.cats[i];
+    p.cats.splice(i, 1);
+    // 引用该类别的目标归「未分类」（不删目标，铁律）
+    const touched = [];
+    p.goals.forEach(function (g) {
+      if (g.catId === id) { touched.push({ g: g, prev: g.catId }); g.catId = ''; }
+    });
+    return persist('plans').catch(function (e) {
+      p.cats.splice(Math.min(i, p.cats.length), 0, removed);
+      touched.forEach(function (t) { t.g.catId = t.prev; });
+      throw e;
+    });
+  }
+  /* 类别排序（六期）：dir=-1 上移 / 1 下移；顺序=卡片分组顺序=下拉顺序 */
+  function movePlanCat(id, dir) {
+    const p = plans();
+    const i = p.cats.findIndex(function (x) { return x.id === id; });
+    const j = i + (dir < 0 ? -1 : 1);
+    if (i < 0 || j < 0 || j >= p.cats.length) return Promise.resolve();
+    const tmp = p.cats[i];
+    p.cats[i] = p.cats[j];
+    p.cats[j] = tmp;
+    return persist('plans').catch(function (e) {
+      const t2 = p.cats[i]; p.cats[i] = p.cats[j]; p.cats[j] = t2; // 失败回滚顺序
+      throw e;
+    });
+  }
+
+  /* ===== 阶段挂接（增强）：低级计划并入上级 / 拆分生成的子目标挂父 =====
+     attachStage：防环（不可挂自身/后代）；detachStage：解挂并把累计折入父基值 */
+  function attachStage(parentId, childId) {
+    const p = plans();
+    const parent = p.goals.filter(function (x) { return x.id === parentId; })[0];
+    const child = p.goals.filter(function (x) { return x.id === childId; })[0];
+    if (!parent || !child || parentId === childId) return Promise.reject(new Error('挂接目标无效'));
+    // 防环：沿 parent 祖先链上溯，遇 child 即成环
+    let walk = parent, guard = 0;
+    while (walk && walk.parentId && guard++ < 50) {
+      if (walk.parentId === childId) return Promise.reject(new Error('不能挂接到自己的下级'));
+      walk = p.goals.filter(function (x) { return x.id === walk.parentId; })[0];
+    }
+    // 四期语义修正：改挂=值随子走（不折旧父）——折入会让"改挂后又改回"双计；
+    // 只有删除/解挂（值会消失）才折入基值（removePlan/detachStage）
+    const prevPid = child.parentId, prevUpd = child.updatedAt;
+    child.parentId = parentId;
+    child.updatedAt = Date.now();
+    // 六期：挂接即嵌套（被兄弟窗口包含→挂到兄弟下；包含兄弟→兄弟挂进来）
+    nestChildren(parentId);
+    return persist('plans').then(function () { return child; }).catch(function (e) {
+      child.parentId = prevPid; child.updatedAt = prevUpd;
+      throw e;
+    });
+  }
+  /* ===== 阶段自动嵌套（六期）：兄弟窗口包含关系自动挂套 =====
+     年下同时有季+月 → 月自动挂进所属季（年→季→月全链同步、防双计）。
+     nestChildren：对 parentId 的直接孩子两两比窗口，被包含者挂到包含者下（递归）。
+     renestStages：嵌套+落盘（创建/挂接后调用）；reconcile 每次渲染自愈存量结构。 */
+  function nestChildren(parentId) {
+    const p = plans();
+    const kids = p.goals.filter(function (x) { return x.parentId === parentId; });
+    let moved = false;
+    kids.forEach(function (c) {
+      const cr = U.periodRange(c.period, c.periodKey);
+      if (!cr) return;
+      let best = null, bestSpan = Infinity;
+      kids.forEach(function (s) {
+        if (s.id === c.id || s.parentId !== parentId) return; // 已挪走的不再比
+        const sr = U.periodRange(s.period, s.periodKey);
+        if (!sr) return;
+        if (cr.start >= sr.start && cr.end <= sr.end) {
+          const span = sr.end - sr.start;
+          if (span < bestSpan) { best = s; bestSpan = span; }
+        }
+      });
+      if (best) {
+        c.parentId = best.id;
+        c.updatedAt = Date.now();
+        moved = true;
+        nestChildren(best.id); // 递归下探更深层
+      }
+    });
+    return moved;
+  }
+  function renestStages(parentId) {
+    if (!nestChildren(parentId)) return Promise.resolve();
+    return persist('plans');
+  }
+
+  function detachStage(childId) {
+    const p = plans();
+    const child = p.goals.filter(function (x) { return x.id === childId; })[0];
+    if (!child || !child.parentId) return Promise.resolve();
+    const parent = p.goals.filter(function (x) { return x.id === child.parentId; })[0];
+    // 解挂同样折入父基值（父总数不掉）
+    const folded = [];
+    if (parent) {
+      const add = M.planProgress(db, child).current;
+      if (add > 0) {
+        folded.push({ g: parent, prev: parent.current, prevUpd: parent.updatedAt });
+        parent.current = (Number(parent.current) || 0) + add;
+        parent.updatedAt = Date.now();
+      }
+    }
+    const prevPid = child.parentId, prevUpd = child.updatedAt;
+    child.parentId = '';
+    child.updatedAt = Date.now();
+    return persist('plans').catch(function (e) {
+      child.parentId = prevPid; child.updatedAt = prevUpd;
+      folded.forEach(function (f) { f.g.current = f.prev; f.g.updatedAt = f.prevUpd; });
+      throw e;
+    });
+  }
+  function savePlans() { return persist('plans'); }
+  /* 状态对称闭环（v1.3.0 修复）：撤销打卡/进度回落后，自动完成（带 doneAt）但未达标 → 回退 active。
+     手动置「已完成」（编辑器选的，可低于目标）不带标记，不被翻回。
+     渲染前惰性执行；达标升级只在显式更新点（doCheckin/openProgress 的达标钩子）发生。 */
+  function reconcilePlans() {
+    const p = plans();
+    let changed = false;
+    p.goals.forEach(function (g) {
+      if (g.status === 'done' && g.doneAt) {
+        const pp = M.planProgress(db, g);
+        if (!M.planDone(pp)) {
+          g.status = 'active';
+          g.doneAt = 0;
+          g.updatedAt = Date.now();
+          changed = true;
+        }
+      }
+    });
+    // 六期自愈：存量结构嵌套纠偏（年下季+月混挂 → 月挂进所属季），只在有变动时落盘
+    p.goals.forEach(function (g) {
+      if (nestChildren(g.id)) changed = true;
+    });
+    return changed;
+  }
+
   function saveSettings() { return persist('settings'); }
 
   function resetAll() {
@@ -2506,6 +2917,7 @@ window.Storage = (function () {
     // 票据与时间日历一并清空（v135 稽核修复）：确认框承诺"全部记录清空"，
     // 此前这两域残留旧数据（含指向已删待办/习惯的块）——与承诺不符
     db.tickets = { items: [], types: [] };
+    db.plans = { goals: [], cats: PLAN_CATS.map(function (c) { return { id: c.id, name: c.name }; }) }; // 人生计划一并清空（仅显式清空路径，v1.3.0）；类别回预设
     db.timeline = { blocks: [], points: [], types: [], timer: null };
     // allowEmpty：清空是显式意图——否则 serve 空覆盖保护会 409 拒绝 todos 清空，
     // 变成"其他域已清、待办还在"的半清空状态
@@ -2547,6 +2959,13 @@ window.Storage = (function () {
     ticketBlockTypeId: ticketBlockTypeId, ocrImage: ocrImage,
     saveTicket: saveTicket, removeTicket: removeTicket,
     saveTickets: function () { return persist('tickets'); },
+    savePlan: savePlan, removePlan: removePlan, savePlans: savePlans, normPlans: normPlans,
+    reconcilePlans: reconcilePlans,
+    savePlanCat: savePlanCat, removePlanCat: removePlanCat, movePlanCat: movePlanCat,
+    attachStage: attachStage, detachStage: detachStage,
+    renestStages: renestStages,
+    syncPlanLogs: syncPlanLogs,
+    PLAN_CATS: PLAN_CATS,
     saveTimeline: function () { return persist('timeline'); },
     toggleHabit: toggleHabit, setHabitCount: setHabitCount, habitCountOf: habitCountOf,
     habitColorScale: habitColorScale,

@@ -50,20 +50,20 @@ def main():
     manifest = read_version()
     if len(sys.argv) > 1:
         new_ver = sys.argv[1].lstrip("v")
-        if not re.match(r"^\d+\.\d+\.\d+$", new_ver):
-            print("版本号需符合 x.y.z，如 1.1.0")
+        if not re.match(r"^\d+\.\d+\.\d+(\.\w+)?$", new_ver):
+            print("版本号需符合 x.y.z 或 x.y.z.vN（如 1.1.0 / 1.2.16.v1）")
             sys.exit(1)
         old = manifest.get("version")
         manifest["version"] = new_ver
-        # 同步下载地址中的版本号
+        # 同步下载地址中的版本号（v1.2.16.v1 四段也要整体替换）
         for k, v in list((manifest.get("assets") or {}).items()):
-            manifest["assets"][k] = re.sub(r"v\d+\.\d+\.\d+", "v" + new_ver, v)
+            manifest["assets"][k] = re.sub(r"v\d+(?:\.\d+)+(?:\.v\d+)?", "v" + new_ver, v)
         write_version(manifest)
         print("version.json: %s -> %s" % (old, new_ver))
         # 同步 exe/前端内嵌版本号（设置页三方自检依赖，漏同步会误报"更新未完整落地"）
         for rel, pat in (
-            ("app/serve.py", r'SERVER_BUILD = ["\']\d+\.\d+\.\d+["\']'),
-            ("app/js/app.js", r'FRONTEND_VERSION = ["\']\d+\.\d+\.\d+["\']'),
+            ("app/serve.py", r'SERVER_BUILD = ["\'][\w.]+["\']'),
+            ("app/js/app.js", r'FRONTEND_VERSION = ["\'][\w.]+["\']'),
         ):
             p = os.path.join(ROOT, rel)
             with open(p, encoding="utf-8") as f:
@@ -78,8 +78,12 @@ def main():
         if os.path.isfile(p):
             with open(p, encoding="utf-8") as f:
                 src = f.read()
-            quad = ".".join(new_ver.split(".") + ["0"])
-            comma = ", ".join(new_ver.split(".") + ["0"])
+            # 四段版本（1.2.16.v1）：filevers 取数字段 (1,2,16,1)；字符串版本直接用显示串
+            _nums = [int(x) for x in re.findall(r"\d+", new_ver)][:4]
+            while len(_nums) < 4:
+                _nums.append(0)
+            quad = new_ver
+            comma = ", ".join(str(n) for n in _nums)
             src2 = re.sub(r"filevers=\(\d+, \d+, \d+, \d+\)", "filevers=(%s)" % comma, src)
             src2 = re.sub(r"prodvers=\(\d+, \d+, \d+, \d+\)", "prodvers=(%s)" % comma, src2)
             src2 = re.sub(r"StringStruct\('FileVersion', '[^']*'\)", "StringStruct('FileVersion', '%s')" % quad, src2)

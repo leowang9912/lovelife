@@ -138,11 +138,96 @@ window.Utils = (function () {
     return '冬';
   }
 
+  /* ===== 人生计划周期（v1.3.0）=====
+     周期键：year '2026' / quarter '2026-Q2' / month '2026-06' / week '2026-W22' / day '2026-06-17'
+     周一起算（与全站 (getDay()+6)%7 口径一致）；周键以周一所属年计数，单调唯一 */
+  function yearFirstMonday(y) {
+    const d = new Date(y, 0, 1);
+    while ((d.getDay() + 6) % 7 !== 0) d.setDate(d.getDate() + 1);
+    return d;
+  }
+  function periodKeyOf(period, d) {
+    const dt = d || new Date();
+    if (period === 'year') return String(dt.getFullYear());
+    if (period === 'quarter') return dt.getFullYear() + '-Q' + (Math.floor(dt.getMonth() / 3) + 1);
+    if (period === 'month') return monthKey(todayStr(dt));
+    if (period === 'week') {
+      const mon = new Date(dt.getFullYear(), dt.getMonth(), dt.getDate() - ((dt.getDay() + 6) % 7));
+      const wk = Math.floor(daysBetween(yearFirstMonday(mon.getFullYear()), mon) / 7) + 1;
+      return mon.getFullYear() + '-W' + String(wk).padStart(2, '0');
+    }
+    return todayStr(dt); // day
+  }
+  function periodRange(period, periodKey) {
+    // 周期起止日（含端点）；解析失败返回 null
+    let m;
+    if (period === 'year') {
+      m = /^(\d{4})$/.exec(String(periodKey || ''));
+      if (!m) return null;
+      return { start: new Date(+m[1], 0, 1), end: new Date(+m[1], 11, 31) };
+    }
+    if (period === 'quarter') {
+      m = /^(\d{4})-Q([1-4])$/.exec(String(periodKey || ''));
+      if (!m) return null;
+      const q = +m[2];
+      return { start: new Date(+m[1], (q - 1) * 3, 1), end: new Date(+m[1], q * 3, 0) };
+    }
+    if (period === 'month') {
+      m = /^(\d{4})-(\d{2})$/.exec(String(periodKey || ''));
+      if (!m) return null;
+      return { start: new Date(+m[1], +m[2] - 1, 1), end: new Date(+m[1], +m[2], 0) };
+    }
+    if (period === 'week') {
+      m = /^(\d{4})-W(\d{1,2})$/.exec(String(periodKey || ''));
+      if (!m) return null;
+      const mon = yearFirstMonday(+m[1]);
+      mon.setDate(mon.getDate() + (+m[2] - 1) * 7);
+      const sun = new Date(mon.getFullYear(), mon.getMonth(), mon.getDate() + 6);
+      return { start: mon, end: sun };
+    }
+    const d = parseDate(String(periodKey || ''));
+    return d ? { start: d, end: d } : null;
+  }
+  function shiftPeriodKey(period, periodKey, delta) {
+    // 期次导航：delta=±1（年/季/月/周/日各推一格）
+    const r = periodRange(period, periodKey);
+    if (!r) return periodKey;
+    const d = new Date(r.start.getFullYear(), r.start.getMonth(), r.start.getDate());
+    if (period === 'year') d.setFullYear(d.getFullYear() + delta);
+    else if (period === 'quarter') d.setMonth(d.getMonth() + delta * 3);
+    else if (period === 'month') d.setMonth(d.getMonth() + delta);
+    else if (period === 'week') d.setDate(d.getDate() + delta * 7);
+    else d.setDate(d.getDate() + delta);
+    return periodKeyOf(period, d);
+  }
+  function periodLabel(period, periodKey) {
+    // 期次显示名（中文）
+    const r = periodRange(period, periodKey);
+    if (!r) return String(periodKey || '');
+    if (period === 'year') return periodKey + ' 年';
+    if (period === 'quarter') return periodKey.replace('-Q', ' 年 Q');
+    if (period === 'month') return periodKey.slice(0, 4) + ' 年 ' + Number(periodKey.slice(5, 7)) + ' 月';
+    if (period === 'week') return cnDate(todayStr(r.start)) + ' ~ ' + cnDate(todayStr(r.end));
+    return cnDate(periodKey);
+  }
+  function periodShort(period, periodKey) {
+    // 期次短标签（v1.3.0 二期）：阶段条/徽章/弹窗行用，绝不撑爆容器。
+    // 六期：全中文——2026年 / 2季度 / 6月 / 第22周 / 29日
+    const k = String(periodKey || '');
+    if (period === 'year') return k + '年';
+    if (period === 'quarter') return Number(k.split('-Q')[1] || 0) + '季度';
+    if (period === 'month') return Number(k.slice(5, 7)) + '月';
+    if (period === 'week') return '第' + String(k.split('-W')[1] || '') + '周';
+    return Number(k.slice(8, 10)) + '日';
+  }
+
   return {
     uid: uid, todayStr: todayStr, parseDate: parseDate, daysBetween: daysBetween,
     formatMoney: formatMoney, formatDays: formatDays, formatCost: formatCost,
     escapeHtml: escapeHtml, debounce: debounce, download: download,
     monthKey: monthKey, daysAgo: daysAgo, cnDate: cnDate, relativeDay: relativeDay,
-    parseTempRange: parseTempRange, tempMatch: tempMatch, tempOverlap: tempOverlap, monthSeason: monthSeason
+    parseTempRange: parseTempRange, tempMatch: tempMatch, tempOverlap: tempOverlap, monthSeason: monthSeason,
+    periodKeyOf: periodKeyOf, periodRange: periodRange, shiftPeriodKey: shiftPeriodKey, periodLabel: periodLabel,
+    periodShort: periodShort
   };
 })();

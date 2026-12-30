@@ -1,6 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
+if /i "%~1"=="--update" set "UPDATER_MODE=1"
 title LoveLife - Life Keeper
 chcp 936 >nul 2>nul
 
@@ -52,6 +53,7 @@ goto LAUNCH
 
 rem ===== 5. open browser =====
 :OPEN_BROWSER
+if defined UPDATER_MODE exit /b 0
 set "BROWSER="
 if exist "%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe" set "BROWSER=%ProgramFiles(x86)%\Microsoft\Edge\Application\msedge.exe"
 if not defined BROWSER if exist "%ProgramFiles%\Microsoft\Edge\Application\msedge.exe" set "BROWSER=%ProgramFiles%\Microsoft\Edge\Application\msedge.exe"
@@ -87,6 +89,7 @@ echo      找到 lovelife-server.exe 恢复并添加信任。
 echo.
 echo 本软件不需要安装 Python，看到本提示也不代表缺少 Python。
 echo 详细图文步骤见压缩包里的 首次使用说明.txt。
+if defined UPDATER_MODE exit /b 1
 pause
 exit /b 1
 
@@ -101,6 +104,7 @@ echo   3. 双击该文件夹里的 lovelife.bat
 echo.
 echo 注意：解压目标路径建议是纯英文路径，例如 D 盘 lovelife 文件夹。
 echo 详细图文步骤见压缩包里的 首次使用说明.txt。
+if defined UPDATER_MODE exit /b 1
 pause
 exit /b 1
 
@@ -120,5 +124,6 @@ echo      重新双击 lovelife.bat 即可，一般第二次就正常。
 echo      长期解决：把本软件文件夹加入杀毒软件信任区。
 echo.
 echo 详细图文步骤见压缩包里的 首次使用说明.txt。
+if defined UPDATER_MODE exit /b 1
 pause
 exit /b 1

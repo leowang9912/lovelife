@@ -75,7 +75,7 @@ PORT = 8765
 # 服务端构建版本（release.py 发版时与 version.json 同步）。
 # 与 version.json 不一致 = 更新只换了 exe 没换 version.json（反之亦然），
 # 设置页据此提示"更新未完整落地"。
-SERVER_BUILD = "1.2.16.v1"
+SERVER_BUILD = "1.3.0"
 
 _lock = threading.Lock()
 
@@ -693,6 +693,7 @@ _NORM_FIELDS = {
               "strict_amount": False},
     "food": {"amount": ["price"], "date": ["date"], "strict_amount": False},
     "outfits": {"date": ["date"]},
+    "plans.goals": {"date": ["deadline"]},  # v1.3.0 #15：deadline 随边界日期归一
 }
 
 
@@ -1326,6 +1327,68 @@ def _sanitize_timeline(raw, warnings):
     return out
 
 
+def _sanitize_plans(raw, warnings):
+    """人生计划域（plans.json）类型防御+归一（v1.3.0，结构对齐 _sanitize_tickets）。
+    只保留已知键；goals 内 log 轨迹逐条防御。cats=类别自定义（增强）"""
+    empty = {"goals": [], "cats": []}
+    if raw is None:
+        return empty
+    if not isinstance(raw, dict):
+        warnings.append("plans.json 数据结构异常（不是对象），已按空计划加载")
+        return empty
+    goals, _ = normalize_records(_sanitize_list(raw.get("goals"), "plans.goals", warnings), "plans.goals", warnings)
+    # 类别（增强）：[{id,name}] 只留已知键；缺 id 的条目剔除
+    cats_out = []
+    for c in (raw.get("cats") or []):
+        if not isinstance(c, dict) or not c.get("id"):
+            continue
+        cats_out.append({"id": str(c.get("id")), "name": str(c.get("name") or "未命名")})
+    out = {"goals": [], "cats": cats_out}
+    for g in goals:
+        mode = str(g.get("mode") or "percent")
+        period = str(g.get("period") or "month")
+        status = str(g.get("status") or "active")
+        log_out = []
+        for l in (g.get("log") or []):
+            if not isinstance(l, dict) or not l.get("t"):
+                continue  # 无时间戳的空壳条目剔除（脏数据防御）
+            try:
+                lv = float(l.get("value") or 0)
+            except (TypeError, ValueError):
+                lv = 0
+            log_out.append({"t": str(l.get("t") or ""), "value": lv, "note": str(l.get("note") or ""),
+                            "auto": bool(l.get("auto")), "hidden": bool(l.get("hidden"))})
+        def _num(x):
+            try:
+                return float(x or 0)
+            except (TypeError, ValueError):
+                return 0
+
+        def _int(x):
+            # 时间戳压 int（#13）：客户端按整数毫秒读写，str/float 脏值回 0 而不是原样放行
+            try:
+                return int(float(x or 0))
+            except (TypeError, ValueError):
+                return 0
+        out["goals"].append({
+            "id": str(g.get("id") or ""), "title": str(g.get("title") or "目标"), "note": str(g.get("note") or ""),
+            "catId": str(g.get("catId") or ""),  # 类别（增强，''=未分类）
+            "parentId": str(g.get("parentId") or ""),  # 阶段挂接（增强，''=独立目标）
+            "period": period if period in ("year", "quarter", "month", "week", "day") else "month",
+            "periodKey": str(g.get("periodKey") or ""),
+            "mode": mode if mode in ("percent", "manual", "checkin") else "percent",
+            "progress": max(0.0, _num(g.get("progress"))),  # 只钳下限（二期：超 100% 如实存）
+            "target": _num(g.get("target")), "unit": str(g.get("unit") or ""), "current": _num(g.get("current")),
+            "habitId": str(g.get("habitId") or ""),
+            "deadline": str(g.get("deadline") or ""),
+            "status": status if status in ("active", "done", "abandoned") else "active",
+            "doneAt": _int(g.get("doneAt")),  # 自动完成标记（已知键收口必须含它，否则被洗掉）
+            "log": log_out,
+            "createdAt": _int(g.get("createdAt")), "updatedAt": _int(g.get("updatedAt")),
+        })
+    return out
+
+
 def _sanitize_tickets(raw, warnings):
     """票据域（tickets.json）类型防御 + 主键归一（v1.2.5，与 _sanitize_timeline 同级）"""
     empty = {"items": [], "types": []}
@@ -1429,6 +1492,10 @@ def load_db(acc_id):
     timeline = _sanitize_timeline(timeline_raw, warnings)
     tickets_raw = _read_json(os.path.join(d, "tickets.json"), None)
     tickets = _sanitize_tickets(tickets_raw, warnings)
+
+    plans_raw = _read_json(os.path.join(d, "plans.json"), None)
+
+    plans = _sanitize_plans(plans_raw, warnings)
     # 分类迁移只在内存做（与既有口径一致：不主动改写磁盘上的分类字段）
     items["items"] = migrate_outerwear(migrate_taxonomy(items_list))
     outfits["outfits"] = outfits_list
@@ -1523,7 +1590,7 @@ def load_db(acc_id):
                    ("settings", 1), ("wallet", len(wallet.get("bills", []))),
                    ("habits", len(habits.get("defs", []))),
                    ("timeline", len(timeline.get("blocks", [])) + len(timeline.get("points", []))),
-                   ("tickets", len(tickets.get("items", [])))):
+                   ("tickets", len(tickets.get("items", []))), ("plans", len(plans.get("goals", [])))):
         _log_change(d, _t, "load", _n)
 
     return {
@@ -1547,6 +1614,7 @@ def load_db(acc_id):
             "timer": timeline.get("timer"),
         },
         "tickets": {"items": tickets.get("items", []), "types": tickets.get("types", [])},
+        "plans": {"goals": plans.get("goals", []), "cats": plans.get("cats", [])},
         "dataRoot": root,
         # 读取侧数据体检提示（P0-2/P0-3）：坏文件隔离/脏元素剔除等，前端 toast 提醒
         "warnings": warnings,
@@ -2001,7 +2069,7 @@ try {
         # 类型防御：脏数据不让进盘（否则下次加载 /api/db 直接 500 全站不可用）
         if target in ("items", "outfits", "food", "events") and not isinstance(data, list):
             return self._json({"error": "data must be a list"}, 400)
-        if target in ("settings", "wallet", "habits", "todos", "timeline", "tickets") and not isinstance(data, dict):
+        if target in ("settings", "wallet", "habits", "todos", "timeline", "tickets", "plans") and not isinstance(data, dict):
             return self._json({"error": "data must be an object"}, 400)
         root = data_root()
         accounts = migrate_old_layout(root)
@@ -2055,6 +2123,17 @@ try {
                 data = _sanitize_timeline(data, norm_warnings)
                 _write_json(os.path.join(d, "timeline.json"), {**data, "schemaVersion": SCHEMA_VERSION})
                 count = len(data.get("blocks") or []) + len(data.get("points") or [])
+            elif target == "plans":
+                data = _sanitize_plans(data, norm_warnings)
+                # 空覆盖保护（v1.3.0 #14，与 todos 同口径）：goals 空但现盘非空 → 409（除非显式 allowEmpty）
+                _ppath = os.path.join(d, "plans.json")
+                _cur = _read_json(_ppath, {})
+                _cur_n = len((_cur.get("goals") if isinstance(_cur, dict) else []) or [])
+                _new_n = len(data.get("goals") or [])
+                if _new_n == 0 and _cur_n > 0 and not payload.get("allowEmpty"):
+                    return self._json({"error": "plans goals 空与现盘 %d 条冲突，已拒绝（防误清；如确要清空请勾选确认）" % _cur_n}, 409)
+                _write_json(_ppath, {**data, "schemaVersion": SCHEMA_VERSION})
+                count = _new_n
             elif target == "tickets":
                 # 我的票据（tickets 域，v1.2.5）
                 data = _sanitize_tickets(data, norm_warnings)
@@ -2312,6 +2391,7 @@ try {
             ("items.json", "items"), ("outfits.json", "outfits"), ("food.json", "records"),
             ("events.json", "events"), ("settings.json", None), ("wallet.json", "bills"),
             ("habits.json", "defs"),
+            ("plans.json", "goals"),
         ]
         files = {}
         loaded = {}

@@ -86,6 +86,7 @@ window.HomeView = (function () {
       '<div class="home-col">' +
       '<div class="panel weather-card" id="home-weather"><div class="panel-body"></div></div>' +
       countdownsHTML(cdList) +
+      planBriefHTML() +
       '</div>' +
       '<div class="home-col">' +
       overviewHTML(todayBills, todayExp, todayInc, outfitDone, foodDone) +
@@ -570,6 +571,32 @@ window.HomeView = (function () {
   /* 倒计时卡列表：cds = [{c, left}]（render 已算好剩余天数并排序）。
      过期折叠（v1.1.9 拍板 3）：过期的**一次性**倒计时收进「已过期 · N」折叠组（默认收起、不删除）；
      每年循环不过期（永远有下个周年）不进折叠组 */
+  /* 人生计划速览（v1.3.0）：本期活跃目标一瞥（跨日/周/月/季/年），点击直达 */
+  function planBriefHTML() {
+    const db = S.getDB();
+    const Mo = window.Models;
+    const goals = ((db.plans || {}).goals || []).filter(function (g) {
+      return g && g.status === 'active' && g.periodKey && g.periodKey === U.periodKeyOf(g.period);
+    });
+    goals.sort(function (a, b) {
+      return String(a.deadline || '9999-99-99').localeCompare(String(b.deadline || '9999-99-99'));
+    });
+    const rows = goals.slice(0, 3).map(function (g) {
+      const pp = Mo.planProgress(db, g);
+      const pct = Math.round(pp.pct);
+      // data-plan-period/key：点击直达目标所属周期档与期次（#21），而不是停在默认月档
+      return '<div class="pl-brief-row" data-plan-go="1" data-plan-period="' + esc(g.period) +
+        '" data-plan-key="' + esc(g.periodKey) + '" title="' + esc(g.title) + '">' +
+        '<span class="pl-brief-title">' + esc(g.title) + '</span>' +
+        '<span class="pl-brief-bar"><span class="pl-brief-fill" style="width:' + Math.min(100, pct) + '%"></span></span>' +
+        '<span class="pl-brief-pct">' + pct + '%</span></div>';
+    }).join('');
+    return '<div class="panel" id="home-plans"><div class="panel-head">' + UI.icon('target', 16) +
+      '<span class="card-title">人生计划</span><div class="flex1"></div>' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-plan-go="1">全部</button></div>' +
+      '<div class="panel-body">' + (rows || '<p class="muted small">本期暂无进行中的目标——去「人生计划」定一个吧</p>') + '</div></div>';
+  }
+
   function countdownsHTML(cds) {
     const expired = cds.filter(function (x) { return isFinite(x.left) && x.left < 0 && x.c.repeat !== 'year'; });
     const active = cds.filter(function (x) { return !(isFinite(x.left) && x.left < 0 && x.c.repeat !== 'year'); });
@@ -1064,6 +1091,7 @@ window.HomeView = (function () {
     try {
       if (S.toggleHabit) await S.toggleHabit(habitId, dateStr);
       updateHabitStat(box, habitId);
+      redrawPlansBrief(); // v1.3.0 二期：打卡后人生计划速览即时联动
     } catch (e) {
       const now = S.habitCountOf ? S.habitCountOf(habitId, dateStr) : 0;
       if (cellEl) renderHabitDay(box, habitId, dateStr, now, def);
@@ -1083,12 +1111,37 @@ window.HomeView = (function () {
     try {
       if (S.setHabitCount) await S.setHabitCount(habitId, t, next);
       updateHabitStat(box, habitId);
+      redrawPlansBrief(); // v1.3.0 二期：打卡后人生计划速览即时联动
     } catch (e) {
       const now = S.habitCountOf ? S.habitCountOf(habitId, t) : 0;
       renderHabitDay(box, habitId, t, now, def);
       updateHabitStat(box, habitId);
       UI.toast('打卡失败：' + (e.message || '请重试'), 'error');
     }
+  }
+
+  /* 人生计划速览局部重绘（v1.3.0 二期）：打卡后百分比/进度条即时联动（redrawHabits 同款换节点） */
+  function redrawPlansBrief() {
+    const host = document.getElementById('home-plans');
+    if (!host || !planBriefHTML) return;
+    try {
+      const tmp = document.createElement('div');
+      tmp.innerHTML = planBriefHTML();
+      const node = tmp.firstElementChild;
+      if (!node) return;
+      host.replaceWith(node);
+      // 深链重绑（节点已换，事件委托在 bind() 里按节点绑定）
+      node.querySelectorAll('[data-plan-go]').forEach(function (el) {
+        el.addEventListener('click', function (e) {
+          e.stopPropagation();
+          const per = el.getAttribute('data-plan-period');
+          if (per && window.PlansView && window.PlansView.goto) {
+            window.PlansView.goto(per, el.getAttribute('data-plan-key'));
+          }
+          if (window.App && window.App.go) window.App.go('plans');
+        });
+      });
+    } catch (e) { /* 局部重绘失败不影响主流程 */ }
   }
 
   /* 单日格子重绘（次数→梯度色/数字），乐观更新共用；今日格变化同步卡片 done 态（拍板 1） */
@@ -1178,6 +1231,7 @@ window.HomeView = (function () {
           close();
           UI.toast(n > 0 ? ('已记录 ' + n + ' 次') : '已清零', 'success');
           redrawHabits();
+          redrawPlansBrief(); // v1.3.0 二期：计划速览联动
         });
       }
     });
@@ -1373,6 +1427,20 @@ window.HomeView = (function () {
   function bind(root, outfitDone, foodDone) {
     // v1.2.0 待办事项交互（独立绑定，局部重绘用同一入口）
     bindTodoCards(root);
+    root.querySelectorAll('[data-plan-go]').forEach(function (el) {
+      el.addEventListener('click', function (e) {
+        e.stopPropagation();
+        const per = el.getAttribute('data-plan-period');
+        if (per && window.PlansView && window.PlansView.goto) {
+          // 深链（#21）：先对齐目标周期档/期次再跳页
+          window.PlansView.goto(per, el.getAttribute('data-plan-key'));
+        } else if (window.PlansView && window.PlansView.resetState) {
+          // 三期：「全部」按钮复位模块态——否则上次深链的期次/筛选残留，落不到默认本期月档
+          window.PlansView.resetState();
+        }
+        if (window.App && window.App.go) window.App.go('plans');
+      });
+    });
     root.querySelector('#hq-digital').addEventListener('click', function () {
       window.Views.openItemEditor(null, 'digital');
     });
