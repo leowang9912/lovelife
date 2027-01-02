@@ -2931,6 +2931,19 @@ input.dp-input:disabled { cursor: default; color: var(--text-3); background: #f2
 .pl-stage-fill { display: block; height: 100%; border-radius: 999px; background: var(--accent); }
 .pl-stage-chip.done .pl-stage-fill { background: #248a3d; }
 .pl-stage-pct { flex: none; min-width: 26px; text-align: right; }
+/* 人生计划 · 逐项打卡清单（v1.3.2）：外显卡片，完成项划掉（同 tw-item.tw-done line-through 配方） */
+.pl-items { display: flex; flex-direction: column; gap: 2px; margin-top: 6px; }
+.pl-item {
+  display: flex; align-items: center; gap: 6px; width: fit-content; max-width: 100%;
+  font: var(--f-cap-m); color: var(--text-1); background: none; border: none;
+  padding: 2px 8px 2px 3px; border-radius: 8px; cursor: pointer; text-align: left;
+}
+.pl-item:hover { background: var(--hover, #f4f6f9); }
+.pl-item-box { flex: none; color: var(--text-2); }
+.pl-item.done { opacity: .62; }
+.pl-item.done .pl-item-name { text-decoration: line-through; }
+.pl-item.done .pl-item-box { color: #248a3d; }
+.pl-item.more { cursor: default; color: var(--text-2); }
 /* 人生计划 · 阶段管理清单（二期） */
 .st-head { display: flex; gap: 10px; padding: 2px 0 4px; }
 .st-head span:first-child { width: 44px; }

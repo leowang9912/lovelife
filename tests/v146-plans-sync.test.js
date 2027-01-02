@@ -7,7 +7,7 @@
    Y6  阶段目标值改动 → 父目标值合计即时回流（target=Σ阶段）
    Y7  >100% 显示：progress 120 不钳、planProgress pct=120、卡片显示 120%
    Y8  整数均分：splitTargets 50/4 → 13/13/12/12
-   Y9  savePlan 达标链：阶段达标 → 父聚合达标 → 父自动完成
+   Y9  达标自动完成（目标自身）——v1.3.1
    Y10 撤销完成后再保存（无轨迹）不被翻回（达标链只跑进度更新）
    Y11 日期短标签：阶段 chip 不含长日期（周/日档）
    Y12 编辑器改进度值 → 记一条手动轨迹 */
@@ -85,69 +85,81 @@ async function main() {
     console.log('PASS Y3. ' + cur);
   }
 
-  cur = 'Y4 打卡自动进当前阶段（拆季继承打卡）';
+  cur = 'Y4 打卡自动进当前阶段（窗口观察）';
   {
+    // 动态取今天所在季度（测试不再依赖运行月份）
+    const tQ = w => w; // 占位防 lint
+    const qKey = t.slice(0, 4) + '-Q' + (Math.floor((Number(t.slice(5, 7)) - 1) / 3) + 1);
+    const otherQ = t.slice(0, 4) + '-Q' + (Math.floor((Number(t.slice(5, 7)) - 1) / 3) === 0 ? 4 : Math.floor((Number(t.slice(5, 7)) - 1) / 3));
     const w = makeWindow({ data: {
       habits: { defs: [{ id: 'h', name: '运动', type: 'check' }], log: { h: {} } },
-      plans: { goals: [
-        { id: 'gy', title: '年', period: 'year', periodKey: String(y), mode: 'checkin', habitId: 'h', target: 40, unit: '次', current: 0, status: 'active' },
-        { id: 'q1', parentId: 'gy', title: 'Q1', period: 'quarter', periodKey: y + '-Q1', mode: 'checkin', habitId: 'h', target: 10, unit: '次', current: 0, status: 'active' },
-        { id: 'q4', parentId: 'gy', title: 'Q4', period: 'quarter', periodKey: y + '-Q4', mode: 'checkin', habitId: 'h', target: 10, unit: '次', current: 0, status: 'active' }
-      ] }
+      plans: {
+        goals: [{ id: 'gy', title: '年', period: 'year', periodKey: t.slice(0, 4), mode: 'checkin', habitId: 'h', target: 40, unit: '次', current: 0, status: 'active', log: [] }],
+        stages: [
+          { id: 'sx', goalId: 'gy', period: 'quarter', periodKey: otherQ, title: '', target: 10, createdAt: 1, updatedAt: 1 },
+          { id: 'sn', goalId: 'gy', period: 'quarter', periodKey: qKey, title: '', target: 10, createdAt: 1, updatedAt: 1 }
+        ]
+      }
     } });
     await waitMain(w);
-    await w.Storage.toggleHabit('h', t); // 今天在 Q4 窗口
+    await w.Storage.toggleHabit('h', t); // 今天落在当季窗口
     await waitFor(function () {
-      return w.Storage.getDB().plans.goals.filter(function (g) { return g.id === 'q4'; })[0].log.length >= 1 ? true : null;
-    }, { label: 'Q4 阶段未记打卡' });
+      return w.Storage.getDB().plans.goals[0].log.length >= 1 ? true : null;
+    }, { label: '打卡未记母目标轨迹' });
     const db = w.Storage.getDB();
-    const q1 = db.plans.goals.filter(function (g) { return g.id === 'q1'; })[0];
-    const q4 = db.plans.goals.filter(function (g) { return g.id === 'q4'; })[0];
-    assert(q1.log.length === 0, 'Q1 不该记（不在窗口），实为 ' + q1.log.length);
-    assert(w.Models.planProgress(db, q4).current === 1, 'Q4 计 1 次');
-    const py = w.Models.planProgress(db, db.plans.goals.filter(function (g) { return g.id === 'gy'; })[0]);
-    assert(py.current === 1, '年目标汇总应 1，实为 ' + py.current);
+    const gy = db.plans.goals[0];
+    assert(gy.log.length === 1 && gy.log[0].d === t, '配对轨迹应记 1 条');
+    const sx = db.plans.stages.filter(function (s) { return s.id === 'sx'; })[0];
+    const sn = db.plans.stages.filter(function (s) { return s.id === 'sn'; })[0];
+    assert(w.Models.planStageProgress(db, gy, sx).actual === 0, '非当季窗口不该记（不在窗口）');
+    assert(w.Models.planStageProgress(db, gy, sn).actual === 1, '当季窗口观察应 1');
+    const py = w.Models.planProgress(db, gy);
+    assert(py.current === 1, '年目标派生应 1，实为 ' + py.current);
     console.log('PASS Y4. ' + cur);
   }
 
-  cur = 'Y5 聚合父不直记（防双计）';
+  cur = 'Y5 打卡只记母目标一条（阶段不双计）';
   {
     const w = makeWindow({ data: {
       habits: { defs: [{ id: 'h', name: '运动', type: 'check' }], log: { h: {} } },
-      plans: { goals: [
-        { id: 'gy', title: '年', period: 'year', periodKey: String(y), mode: 'checkin', habitId: 'h', target: 40, unit: '次', current: 0, status: 'active' },
-        { id: 'q4', parentId: 'gy', title: 'Q4', period: 'quarter', periodKey: y + '-Q4', mode: 'checkin', habitId: 'h', target: 10, unit: '次', current: 0, status: 'active' }
-      ] }
+      plans: {
+        goals: [{ id: 'gy', title: '年', period: 'year', periodKey: t.slice(0, 4), mode: 'checkin', habitId: 'h', target: 40, unit: '次', current: 0, status: 'active', log: [] }],
+        stages: [{ id: 'sn', goalId: 'gy', period: 'quarter', periodKey: t.slice(0, 4) + '-Q' + (Math.floor((Number(t.slice(5, 7)) - 1) / 3) + 1), title: '', target: 10, createdAt: 1, updatedAt: 1 }]
+      }
     } });
     await waitMain(w);
     await w.Storage.toggleHabit('h', t);
     await new Promise(function (r) { setTimeout(r, 300); });
     const db = w.Storage.getDB();
-    const gy = db.plans.goals.filter(function (g) { return g.id === 'gy'; })[0];
-    assert(gy.log.length === 0, '聚合父不得直记轨迹（防双计），实为 ' + gy.log.length);
-    assert(w.Models.planProgress(db, gy).current === 1, '父进度应由阶段汇总=1');
+    const gy = db.plans.goals[0];
+    assert(gy.log.length === 1, '母目标只记 1 条配对轨迹，实为 ' + gy.log.length);
+    const s4 = db.plans.stages[0];
+    assert(w.Models.planStageProgress(db, gy, s4).actual === 1, '阶段窗口观察 1（不双计）');
+    assert(w.Models.planProgress(db, gy).current === 1, '母派生 1');
     console.log('PASS Y5. ' + cur);
   }
 
-  cur = 'Y6 阶段目标值改动 → 父合计回流';
+  cur = 'Y6 阶段计划值改动不动母目标（怪回流拔除）';
   {
     const w = makeWindow({ data: {
-      plans: { goals: [
-        { id: 'gy', title: '年', period: 'year', periodKey: String(y), mode: 'manual', target: 999, unit: '本', current: 5, status: 'active' },
-        { id: 'q1', parentId: 'gy', title: 'Q1', period: 'quarter', periodKey: y + '-Q1', mode: 'manual', target: 13, unit: '本', current: 3, status: 'active' },
-        { id: 'q2', parentId: 'gy', title: 'Q2', period: 'quarter', periodKey: y + '-Q2', mode: 'manual', target: 12, unit: '本', current: 4, status: 'active' }
-      ] }
+      plans: {
+        goals: [{ id: 'gy', title: '年', period: 'year', periodKey: String(y), mode: 'manual', target: 24, unit: '本', current: 5, status: 'active', log: [] }],
+        stages: [
+          { id: 'q1', goalId: 'gy', period: 'quarter', periodKey: y + '-Q1', title: '', target: 6, createdAt: 1, updatedAt: 1 },
+          { id: 'q2', goalId: 'gy', period: 'quarter', periodKey: y + '-Q2', title: '', target: 6, createdAt: 1, updatedAt: 1 }
+        ]
+      }
     } });
     await waitMain(w);
     const S = w.Storage, M = w.Models;
     let p = M.planProgress(S.getDB(), S.getDB().plans.goals[0]);
-    assert(p.target === 25, '聚合 target 应=Σ阶段(13+12)=25 而非存值 999，实为 ' + p.target);
-    assert(p.current === 12, 'current=基值5+3+4=12，实为 ' + p.current);
-    // 改 Q1 target 20 → 合计即时回流
-    const q1 = S.getDB().plans.goals.filter(function (g) { return g.id === 'q1'; })[0];
-    await S.savePlan(Object.assign({}, q1, { target: 20 }));
+    assert(p.target === 24, '母 target=存值 24（不派生），实为 ' + p.target);
+    // 改 Q1 计划值 20 → 母目标不动
+    await S.saveStage(Object.assign({}, S.getDB().plans.stages[0], { target: 20 }));
+    await new Promise(function (r) { setTimeout(r, 300); });
     p = M.planProgress(S.getDB(), S.getDB().plans.goals[0]);
-    assert(p.target === 32, 'target 应回流为 20+12=32，实为 ' + p.target);
+    assert(p.target === 24, '母 target 不回流，实为 ' + p.target);
+    assert(p.current === 5, '母 current 不动，实为 ' + p.current);
     console.log('PASS Y6. ' + cur);
   }
 
@@ -185,7 +197,7 @@ async function main() {
     em.querySelector('#pl-split-btn').click();
     const m = await waitFor(function () {
       const mm = lastModal(doc);
-      return mm && mm.querySelector('#st-period') ? mm : null;
+      return mm && mm.querySelector('#st-rows') ? mm : null;
     }, { label: '阶段弹窗未开' });
     await waitFor(function () {
       return m.querySelectorAll('[data-st-target]').length === 4 ? true : null;
@@ -196,23 +208,24 @@ async function main() {
     console.log('PASS Y8. ' + cur);
   }
 
-  cur = 'Y9 savePlan 达标链：阶段达标 → 父自动完成';
+  cur = 'Y9 达标自动完成（目标自身）';
   {
     const w = makeWindow({ data: {
-      plans: { goals: [
-        { id: 'gy', title: '年', period: 'year', periodKey: String(y), mode: 'manual', target: 10, unit: '本', current: 0, status: 'active' },
-        { id: 'q1', parentId: 'gy', title: 'Q1', period: 'quarter', periodKey: y + '-Q1', mode: 'manual', target: 10, unit: '本', current: 9, status: 'active' }
-      ] }
+      plans: {
+        goals: [{ id: 'gy', title: '年', period: 'year', periodKey: String(y), mode: 'manual', target: 10, unit: '本', current: 9, status: 'active', log: [] }],
+        stages: [{ id: 'q1', goalId: 'gy', period: 'quarter', periodKey: y + '-Q1', title: '', target: 10, createdAt: 1, updatedAt: 1 }]
+      }
     } });
     await waitMain(w);
     const S = w.Storage;
-    const q1 = S.getDB().plans.goals.filter(function (g) { return g.id === 'q1'; })[0];
-    await S.savePlan(Object.assign({}, q1, { current: 10 }), { value: 10, note: 'Q1 收官', auto: false });
+    // 阶段更新 +1 → 记母轨迹 + 母 current=10 → 达标自动完成
+    const gy0 = S.getDB().plans.goals[0];
+    await S.savePlan(Object.assign({}, gy0, { current: 10 }), { t: y + '-02-15T10:00:00', value: 1, note: '收官', auto: false });
     await waitFor(function () {
-      return S.getDB().plans.goals.filter(function (g) { return g.id === 'gy'; })[0].status === 'done' ? true : null;
-    }, { label: '父目标未随达标链完成', timeout: 3000 });
-    const gy = S.getDB().plans.goals.filter(function (g) { return g.id === 'gy'; })[0];
-    assert(gy.doneAt > 0, '父应记 doneAt');
+      return S.getDB().plans.goals[0].status === 'done' ? true : null;
+    }, { label: '目标未随达标完成', timeout: 3000 });
+    const gy = S.getDB().plans.goals[0];
+    assert(gy.doneAt > 0, '应记 doneAt');
     console.log('PASS Y9. ' + cur);
   }
 

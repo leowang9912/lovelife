@@ -3,6 +3,7 @@ window.Updater = (function () {
   const U = window.Utils;
 
   let lastCheck = null;
+  /* lastCheck 缓存最近一次检测结果（含失败态），设置页 getLast() 只读展示用 */
 
   /* ---------- 版本检查 ----------
    * 返回三态：
@@ -10,6 +11,8 @@ window.Updater = (function () {
    *   { ok:true, hasUpdate:false, ... }  确认已是最新（远端成功返回且版本相等）
    *   { ok:false, error:'...' }          检测失败（≠没有新版）
    */
+  /* silent=true（启动静默链）：失败只走 silentFailHint 每会话一次；有新版才 info 轻提示。
+     版本新旧判定（versionCode 整数比较，免疫怪异版本串）在服务端 /api/update/check，前端只消费三态、不比版本 */
   async function check(silent) {
     try {
       // 30 秒超时：服务端多源检测最坏情况较慢，但不能让按钮无限转圈
@@ -24,19 +27,29 @@ window.Updater = (function () {
       const out = await r.json();
       lastCheck = out;
       if (!out.ok) {
-        // 检测失败：明确区别于"无更新"
+        // 检测失败：明确区别于"无更新"（v1.3.1：静默态也轻提示——否则"无法自动识别更新"悄无声息）
         if (!silent) window.UI.toast('检测失败：' + (out.error || '网络异常') + '（不代表没有新版）', 'error');
+        else silentFailHint();
         return out;
       }
       if (out.hasUpdate && silent) {
-        window.UI.toast('发现新版本 v' + out.remoteVersion + '，可在设置中更新', 'info');
+        window.UI.toast('发现新版本 v' + U.escapeHtml(String(out.remoteVersion)) + '，可在设置中更新', 'info');
       }
       return out;
     } catch (e) {
       lastCheck = { ok: false, error: e.message, network: true };
       if (!silent) window.UI.toast('检测失败：' + e.message + '（不代表没有新版）', 'error');
+      else silentFailHint();
       return lastCheck;
     }
+  }
+
+  /* 静默检测失败轻提示（每会话至多一次，info 级不打断） */
+  let silentHinted = false;
+  function silentFailHint() {
+    if (silentHinted) return;
+    silentHinted = true;
+    try { window.UI.toast('自动检查更新失败（不代表没有新版，可在设置中手动检查）', 'info'); } catch (e) { /* 无 UI 环境静默 */ }
   }
 
   function getLast() { return lastCheck; }
@@ -51,8 +64,10 @@ window.Updater = (function () {
     let polling = null;
     let started = false;
     let finished = false;
+    // 弹窗状态机：started=已点「一键更新」；finished=流程终止（成功或失败）；polling=进度轮询句柄。
+    // 关窗不杀轮询：onClose 仅提示「后台继续」，更新跑完仍由 waitRestart 自动刷新（v1.0.9）
     window.UI.modal({
-      title: '发现新版本 v' + info.remoteVersion,
+      title: '发现新版本 v' + U.escapeHtml(String(info.remoteVersion)),
       width: 500,
       bodyHTML:
         '<p class="muted">当前版本 v' + U.escapeHtml(info.localVersion) + ' → 新版本 v' + U.escapeHtml(info.remoteVersion) + '</p>' +
@@ -91,6 +106,8 @@ window.Updater = (function () {
   }
 
   function startUpdate(w, info, onDone, setPoll) {
+    // 链路：POST apply 启动异步下载 → 1.2s 轮询 status → done/installing 调 finish(=onDone(true)) → waitRestart 守重启；
+    // failed 内嵌「重试」递归重启本函数。注意：轮询仅 done/failed/installing 三态清除，服务假死会一直转（靠 waitRestart 侧兜底）
     const url = (info.assets && (info.assets.win64 || info.assets.win)) || '';
     if (!url) {
       window.UI.toast('更新包地址缺失', 'error');
@@ -175,6 +192,7 @@ window.Updater = (function () {
     const text = w.querySelector('#update-progress');
     const wantVer = String((info && info.remoteVersion) || '');
     let tries = 0;
+    // wantVer 与 /api/version 返回精确匹配才算升级成功；wantVer 为空则见到活服务即算成功（旧数据兜底）
     const timer = setInterval(async function () {
       tries++;
       // 服务已回到新版（version.json 已被替换）才算成功，防止旧服务未死时误判

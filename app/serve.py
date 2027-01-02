@@ -27,6 +27,17 @@ import urllib.request
 from datetime import datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# ====== 进程/线程模型（动并发/锁相关代码前先读这段） ======
+# 单进程：ThreadingHTTPServer 每个 HTTP 连接起一条线程跑 do_GET/do_POST，天然并发。
+# 共享状态两把锁，语义不同、不可混用：
+#   _lock（全局）——一切数据域"读改写"（load_db / _handle_save / 恢复 / 账号增删 /
+#       数据根迁移 / 快照打包）全程持锁；排队执行，保证同一账号数据不会写花。
+#   _update_lock——只护 UPDATE_STATE 更新进度状态机（后台下载线程写、HTTP 线程读）。
+# _LAST_ACTIVITY / _CLIENT_GONE 是单元素 list（模块级可变容器）：GIL 下元素级简单读写
+# 原子，不加锁；改它们的结构（如换成 dict 复合操作）就要重新评估竞态。
+# 铁律：新增"写盘 / 读改写"接口必须裹 with _lock:；纯只读接口可不加，
+#       但要接受可能读到别处写入的中间态。
+
 # ===== 关窗空闲自动退出（v1.1.6）：消除任务管理器残留进程 =====
 # 前端窗口关闭时发 /api/goodbye 信标 → 此后 10 分钟无任何请求自动退出；
 # 期间有新请求（如用户重新双击 bat 秒开窗）则取消退出。挂机但窗口开着不发信标，不受影响。
@@ -51,6 +62,9 @@ def _idle_watchdog():
         except Exception:
             pass
 
+# ROOT = 安装/项目根目录（app-config.json / version.json / update-staging 都在这层）。
+# 打包后（PyInstaller frozen）ROOT 取 exe 所在目录；源码运行取项目根（app/ 的上一级）。
+# 后续所有路径都从 ROOT 拼——更新器 updater.cmd 也以它为工作目录，别改成 app/ 内相对路径。
 if getattr(sys, "frozen", False):
     ROOT = os.path.dirname(os.path.abspath(sys.executable))
 else:
@@ -75,12 +89,15 @@ PORT = 8765
 # 服务端构建版本（release.py 发版时与 version.json 同步）。
 # 与 version.json 不一致 = 更新只换了 exe 没换 version.json（反之亦然），
 # 设置页据此提示"更新未完整落地"。
-SERVER_BUILD = "1.3.0"
+SERVER_BUILD = "1.3.2"
 
+# 全局数据锁（语义见上方进程/线程模型注释）
 _lock = threading.Lock()
 
 
 # ---------------- 全局配置（数据根目录） ----------------
+# app-config.json 只存两件事：dataRoot（数据根目录，可迁移）+ lastAccountId（上次登录账号）。
+# 它在 ROOT 下、不随数据根走——换电脑整包拷走时配置跟着安装目录，数据根失效会自动回退。
 def read_app_config():
     try:
         with open(CONFIG_FILE, "r", encoding="utf-8") as f:
@@ -90,6 +107,8 @@ def read_app_config():
 
 
 def write_app_config(cfg):
+    # 原子写（tmp+os.replace）：写一半断电/崩溃不会留下半截 JSON。
+    # tmp 名带 pid+随机后缀：多线程/多实例并发写不互踩（os.replace 原子胜者全拿，绝不半截）。
     tmp = "%s.tmp-%d-%04x" % (CONFIG_FILE, os.getpid(), int.from_bytes(os.urandom(2), "little"))
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(cfg, f, ensure_ascii=False, indent=2)
@@ -109,6 +128,8 @@ def _find_chrome():
     return ""
 
 
+# 数据根目录解析：app-config.json 的 dataRoot，建不出来回退安装目录 data/。
+# 每次调用都读配置（用户可在设置里改 dataRoot），不缓存——迁移后立即生效。
 def data_root():
     cfg = read_app_config()
     root = cfg.get("dataRoot") or os.path.join(ROOT, "data")
@@ -122,6 +143,12 @@ def data_root():
     return root
 
 
+# ====== 物品分类树（服务端为准，v1.0.1 新分类） ======
+# 结构：kind（digital/clothing/life）→ L1 大类 → L2 子类；L1 上挂 icon/lifeYears/
+# residualRate/costModel（daily_dep=按日折旧 / per_title=按单品，游戏专用）/attachable。
+# 铁律：分类树本身以服务端为准（load_db 合并时用户只可改枚举/标签/美食分类），
+# 寿命/残值率用户改动走 settings.costModelOverrides 合并回来——别把整棵树开放给前端改，
+# 否则多端漂移、旧版本数据洗新分类的事故会重演（v1.0.9 撞名键教训见 migrate_taxonomy）。
 DEFAULT_CATEGORIES = {
     # ===== 数码（含游戏）：L1 大类 × L2 子类 =====
     "digital": [
@@ -583,6 +610,13 @@ def ensure_default_data(d):
     os.makedirs(os.path.join(d, "images"), exist_ok=True)
 
 
+# ====== 数据文件 IO 三件套：坏文件隔离 / 原子写 / .bak 轮转 ======
+# 所有 *.json 数据文件的读写都必须走 _read_json / _write_json，不要裸 open：
+#   _read_json  —— 坏文件先隔离（.corrupt-*）再回退默认值，绝不让坏数据静默变空；
+#   _write_json —— tmp+os.replace 原子写 + 写前 .bak 滚动（误覆盖可回滚）；
+#   _read_unisolated —— 隔离都失败的"改名不掉"坏文件登记禁写，_write_json 拒绝覆盖。
+# 三者配合保证：损坏永远可手工修复（本体保留）、写入永远不半截、误清可回退（v1.2.4 数据事故后加）。
+
 # 坏文件隔离失败（如被占用改不了名）的路径：禁止写入覆盖，防可手工修复的损坏变成不可恢复
 _read_unisolated = set()
 
@@ -650,10 +684,14 @@ def _read_json(path, fallback, warnings=None):
 
 
 def _write_json(path, obj):
+    # 禁写拦截：坏文件隔离失败 = 本体还躺在原地，覆盖=把唯一可修复副本毁掉，直接抛错拒绝
     if path in _read_unisolated:
         raise OSError("%s 数据损坏且无法隔离，已阻止写入以免覆盖原文件（请先手工修复或改名该文件）"
                       % os.path.basename(path))
     # 写前滚动 .bak（保留 3 份）：任何误覆盖/空写可从 .bak.1 回滚（v1.2.4 数据事故防护）
+    # 轮转方向：.bak.2→.bak.3、.bak.1→.bak.2、.bak→.bak.1，再把现文件 copy 成 .bak。
+    # 用 copy2 而非 move——现文件必须留到下面 os.replace 才被替换，别动它。
+    # 整段 try/except pass 是刻意的：备份失败不能阻断写入（写入成功 > 有备份）。
     try:
         if os.path.isfile(path):
             for i in range(3, 0, -1):
@@ -664,7 +702,8 @@ def _write_json(path, obj):
             shutil.copy2(path, path + ".bak")
     except Exception:
         pass
-    # tmp 名带 pid+随机后缀：多线程/多实例不互踩
+    # tmp 名带 pid+随机后缀：多线程/多实例不互踩。
+    # 原子性关键在 os.replace：同卷上原子胜者全拿，读侧永远看到完整旧文件或完整新文件。
     tmp = "%s.tmp-%d-%04x" % (path, os.getpid(), int.from_bytes(os.urandom(2), "little"))
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(obj, f, ensure_ascii=False, indent=2)
@@ -697,9 +736,15 @@ _NORM_FIELDS = {
 }
 
 
+# 已知边界（改它注意）：x*100 溢出成 inf 时 math.floor 抛 OverflowError——
+# _norm_amount_value 只挡了 NaN/Inf 输入，挡不住 1e307 级"有限但巨大"的数（保存会 500）。
 def _round2(x):
     """金额 round2：与前端 Math.round(x*100)/100 完全同语义（.5 向 +∞ 取整，非银行家舍入）。"""
-    return math.floor(x * 100 + 0.5) / 100
+    try:
+        return math.floor(x * 100 + 0.5) / 100
+    except (OverflowError, ValueError):
+        # v1.3.2：~1e307 级有限大数 x*100 溢出 inf 会抛错致 /api/save 500——防御置 0（宁脏勿崩）
+        return 0.0
 
 
 def _norm_amount_value(raw, strict):
@@ -1130,6 +1175,16 @@ def migrate_outerwear(items):
     return items
 
 
+# ====== 各域读取侧 sanitize（类型防御 + 主键归一 + 已知键收口） ======
+# 统一模式（_sanitize_habits/todos/timeline/plans/tickets 全家族照此办理）：
+#   ① 顶层不是 dict → 按空数据结构加载（只影响内存，绝不动盘）；
+#   ② 列表元素必须 dict（_sanitize_list），id 主键必须非空字符串（normalize_records 剔脏）；
+#   ③ 逐字段强制类型/枚举（str()/bool()/枚举白名单回退默认值）；
+#   ④ "只保留已知键"= 输出是新 dict 逐键拼装，不是 dict(raw) 透传——
+#      allowEmpty 之类的请求辅助字段绝不能跟着进盘（_sanitize_todos 有专门教训注释）。
+# 新增字段时：这四处都要收口（漏收=字段被静默洗掉，doneAt 的教训见 _sanitize_plans），
+# 并同步 load_db 下发结构与前端 persist 白名单。
+
 def _sanitize_list(value, label, warnings):
     """读取侧元素级过滤（P0-3）：必须 list 且元素是 dict，脏元素剔除并计 warnings。
 
@@ -1327,10 +1382,39 @@ def _sanitize_timeline(raw, warnings):
     return out
 
 
+# ====== plans 域白名单契约（v1.3.x 数据结构，改 _sanitize_plans 前必读） ======
+# 输出 {goals, cats, stages} 三键固定；goals 内逐键拼装（白名单重建），多塞的键一律洗掉。
+#
+# goals（目标）逐键语义：
+#   mode ∈ percent / manual / checkin / checklist（进度四模式，非法回退 percent）：
+#     percent=百分比进度；manual=数值目标（current/target）；checkin=打卡计数——绑 habitId，
+#     进度=current 基值 + 周期内习惯打卡数（前端 planHabitCount 按 period/periodKey 汇总）；
+#     checklist=逐项勾选，进度=items 已勾/总数。
+#   log（进度轨迹，数组，逐条防御）——每条 {t, value, note, auto, hidden, d, w}：
+#     t      时间戳字符串（**无 t 的空壳条目剔除**——t 同时是排序/窗口归属的锚点）；
+#     value  数值（非法回 0）；note 文本；
+#     auto   True=习惯打卡自动生成的镜像条目（观察视图汇总时跳过，防与打卡数双计）；
+#     hidden True=不显示在轨迹里（保数据不删）；
+#     d      打卡配对日期 YYYY-MM-DD（v1.3.1）：auto 镜像条目与 habits.log 当天打卡一一配对，
+#            取消打卡时前端按 d 找镜像条目删掉——改名/丢键会留"取消打卡删不掉"的孤儿轨迹；
+#     w      归属窗标记 "period|periodKey"（如 "month|2025-01"，v1.3.1）：阶段观察视图
+#            （planStageProgress）把轨迹归到该窗口求和，防更细窗口（月）误吞更粗窗口（季）的
+#            基数；空串=按 t 自动归属"最窄的包含它的阶段窗"。键格式改了两边要同步。
+#   items（v1.3.2 checklist 逐项，mode=checklist 时用）——每条 {id, text, done}：
+#     非 dict / text 空白的条目剔除；done 强制 bool（防 0/1 数值混入）。
+#   parentId  ''=独立目标，非空=挂到某阶段（增强）；catId ''=未分类。
+#   doneAt/createdAt/updatedAt 时间戳统一压 int（客户端按整数毫秒读写，str/float 脏值回 0）。
+#   progress 只钳下限 0（二期拍板：超额完成如实存 >100%），别改成 min(100, ...)。
+# stages（观察视图阶段，v1.3.1）——阶段=母目标轨迹在某时间窗上的**视图**（不持有进度内容）：
+#   {id, goalId, parentStageId, period, periodKey, title, target, createdAt, updatedAt}；
+#   goalId 缺失的条目直接剔除（没有母目标的阶段无意义）；
+#   parentStageId ''=顶层，非空=父阶段 id（v1.3.2 嵌套拆分）——别压成 bool 或丢键，
+#   前端 planTopStages/planSubStages 靠它分层。
+# cats（类别自定义，增强）——[{id, name}]，缺 id 剔除。
 def _sanitize_plans(raw, warnings):
     """人生计划域（plans.json）类型防御+归一（v1.3.0，结构对齐 _sanitize_tickets）。
     只保留已知键；goals 内 log 轨迹逐条防御。cats=类别自定义（增强）"""
-    empty = {"goals": [], "cats": []}
+    empty = {"goals": [], "cats": [], "stages": []}
     if raw is None:
         return empty
     if not isinstance(raw, dict):
@@ -1344,6 +1428,19 @@ def _sanitize_plans(raw, warnings):
             continue
         cats_out.append({"id": str(c.get("id")), "name": str(c.get("name") or "未命名")})
     out = {"goals": [], "cats": cats_out}
+    # 数值兜底（v1.3.1 提出循环外：goals 为空时 stages 归一仍要用）
+    def _num(x):
+        try:
+            return float(x or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    def _int(x):
+        # 时间戳压 int（#13）：客户端按整数毫秒读写，str/float 脏值回 0 而不是原样放行
+        try:
+            return int(float(x or 0))
+        except (TypeError, ValueError):
+            return 0
     for g in goals:
         mode = str(g.get("mode") or "percent")
         period = str(g.get("period") or "month")
@@ -1357,35 +1454,46 @@ def _sanitize_plans(raw, warnings):
             except (TypeError, ValueError):
                 lv = 0
             log_out.append({"t": str(l.get("t") or ""), "value": lv, "note": str(l.get("note") or ""),
-                            "auto": bool(l.get("auto")), "hidden": bool(l.get("hidden"))})
-        def _num(x):
-            try:
-                return float(x or 0)
-            except (TypeError, ValueError):
-                return 0
-
-        def _int(x):
-            # 时间戳压 int（#13）：客户端按整数毫秒读写，str/float 脏值回 0 而不是原样放行
-            try:
-                return int(float(x or 0))
-            except (TypeError, ValueError):
-                return 0
+                            "auto": bool(l.get("auto")), "hidden": bool(l.get("hidden")),
+                            "d": str(l.get("d") or ""), "w": str(l.get("w") or "")})  # 打卡配对日期（v1.3.1）
+        # 逐项打卡清单（v1.3.2 checklist）：{id,text,done}——剔非 dict/空文本，done 布尔化
+        items_out = []
+        for x in (g.get("items") or []):
+            if not isinstance(x, dict) or not str(x.get("text") or "").strip():
+                continue
+            items_out.append({"id": str(x.get("id") or ""), "text": str(x.get("text") or "").strip(),
+                              "done": bool(x.get("done"))})
         out["goals"].append({
             "id": str(g.get("id") or ""), "title": str(g.get("title") or "目标"), "note": str(g.get("note") or ""),
             "catId": str(g.get("catId") or ""),  # 类别（增强，''=未分类）
             "parentId": str(g.get("parentId") or ""),  # 阶段挂接（增强，''=独立目标）
             "period": period if period in ("year", "quarter", "month", "week", "day") else "month",
             "periodKey": str(g.get("periodKey") or ""),
-            "mode": mode if mode in ("percent", "manual", "checkin") else "percent",
+            "mode": mode if mode in ("percent", "manual", "checkin", "checklist") else "percent",
             "progress": max(0.0, _num(g.get("progress"))),  # 只钳下限（二期：超 100% 如实存）
             "target": _num(g.get("target")), "unit": str(g.get("unit") or ""), "current": _num(g.get("current")),
             "habitId": str(g.get("habitId") or ""),
             "deadline": str(g.get("deadline") or ""),
             "status": status if status in ("active", "done", "abandoned") else "active",
             "doneAt": _int(g.get("doneAt")),  # 自动完成标记（已知键收口必须含它，否则被洗掉）
-            "log": log_out,
+            "log": log_out, "items": items_out,
             "createdAt": _int(g.get("createdAt")), "updatedAt": _int(g.get("updatedAt")),
         })
+    # 观察视图阶段（v1.3.1）：{id,goalId,period,periodKey,title,target,parentStageId}——只留已知键
+    stages_out = []
+    for s in (raw.get("stages") or []):
+        if not isinstance(s, dict) or not s.get("goalId"):
+            continue
+        sper = str(s.get("period") or "month")
+        stages_out.append({
+            "id": str(s.get("id") or ""), "goalId": str(s.get("goalId") or ""),
+            "parentStageId": str(s.get("parentStageId") or ""),  # v1.3.2 嵌套拆分（''=顶层）
+            "period": sper if sper in ("year", "quarter", "month", "week", "day") else "month",
+            "periodKey": str(s.get("periodKey") or ""),
+            "title": str(s.get("title") or ""), "target": _num(s.get("target")),
+            "createdAt": _int(s.get("createdAt")), "updatedAt": _int(s.get("updatedAt")),
+        })
+    out["stages"] = stages_out
     return out
 
 
@@ -1443,6 +1551,20 @@ def _sanitize_tickets(raw, warnings):
     return out
 
 
+# ====== load_db：全量加载 + 出盘前清洗（/api/db 的唯一数据装配入口） ======
+# 流程（顺序有意，别乱调）：
+#   ① migrate_old_layout —— v2 平铺数据迁 v3 账号子目录 + 账号表兜底；
+#   ② _read_json 逐域读盘 —— 坏文件隔离 + 回退空结构，计 warnings；
+#   ③ _sanitize_* + normalize_records —— 类型防御/主键/金额/日期归一，有改动即回写盘
+#     （一次归一永久生效，_write_back_normalized 写失败只计 warnings 不阻断加载）；
+#   ④ 分类迁移（migrate_taxonomy/migrate_outerwear）只在内存做，不主动改盘上分类字段；
+#   ⑤ settings/categories 合并：DEFAULT 打底、用户字段覆盖；物品分类树以服务端为准，
+#     成本模型（寿命/残值率）从 settings.costModelOverrides 按 kind:id 键合并回树；
+#   ⑥ wallet 组装：默认钱包打底逐键填用户数据——**漏发键=前端 persist 写回 [] 把用户数据洗掉**
+#     （templates 的教训就写在下面），新钱包字段务必同步这里 + 前端；
+#   ⑦ 变更日志逐域记一行（元数据）。
+# 返回值即 /api/db 响应体；warnings 下发前端 toast。
+# 调用约定：全在 _lock 内跑（/api/db、导出、导入去重、体检）——锁内别再加锁/别做网络 IO。
 def load_db(acc_id):
     warnings = []
     root = data_root()
@@ -1486,6 +1608,8 @@ def load_db(acc_id):
     events["events"] = _sanitize_list(events.get("events"), "events.json", warnings)
     # 热力打卡（habits 域，v1.1.7）：defs 元素级过滤 + id 主键剔除 + log 结构防御（P0-3 同款）
     habits = _sanitize_habits(habits_raw, warnings)
+    # 注意口径差异：todos/timeline/tickets/plans 四处 _read_json 没传 warnings——坏文件
+    # 照样隔离（.corrupt-* 保留本体），但前端收不到 toast 提示。改此处时评估是否补齐。
     todos_raw = _read_json(os.path.join(d, "todos.json"), None)
     todos = _sanitize_todos(todos_raw, warnings)
     timeline_raw = _read_json(os.path.join(d, "timeline.json"), None)
@@ -1614,7 +1738,7 @@ def load_db(acc_id):
             "timer": timeline.get("timer"),
         },
         "tickets": {"items": tickets.get("items", []), "types": tickets.get("types", [])},
-        "plans": {"goals": plans.get("goals", []), "cats": plans.get("cats", [])},
+        "plans": {"goals": plans.get("goals", []), "cats": plans.get("cats", []), "stages": plans.get("stages", [])},
         "dataRoot": root,
         # 读取侧数据体检提示（P0-2/P0-3）：坏文件隔离/脏元素剔除等，前端 toast 提醒
         "warnings": warnings,
@@ -1640,6 +1764,15 @@ def _resolve_acc_id(acc_id, accounts, fallback=True):
 
 
 # ---------------- HTTP ----------------
+# ====== 跨源防护（本机服务的安全底线，改动前先想清楚绕过面） ======
+# 威胁模型：服务只听 127.0.0.1，但浏览器里的**任意恶意网页**都能对 127.0.0.1:8765 发请求
+# （no-cors 的 text/plain POST 会真实送达）。没有这层校验，/api/save（清数据）、
+# /api/update/apply（装任意代码）都会被打穿。校验两条腿：
+#   Host 必须是回环（防 DNS rebinding：evil.com DNS 解析到 127.0.0.1 后同"源"直连）；
+#   Origin 存在时必须同源（同回环主机 + 同端口），"null"（沙箱/本地文件）拒绝。
+# 无 Origin 的非浏览器客户端（curl/测试/updater.cmd）放行——本地工具链靠这个。
+# 实现细节：Host 可能带端口，用 urlsplit("//...") 只取 hostname；Origin 缺端口时按
+# scheme 补默认端口（https→443/http→80）再与监听端口比对，防默认端口绕过。
 def _origin_allowed(headers, port):
     """跨源请求判定（P1 安全，纯函数便于单测）：
     · Host 必须是本机回环（127.0.0.1/localhost/::1）——防 DNS rebinding（evil.com 解析到 127.0.0.1）
@@ -1671,6 +1804,12 @@ def _origin_allowed(headers, port):
     return oport == port
 
 
+# ====== HTTP 路由层（Handler） ======
+# 约定：HTTP/1.1 + 每响应带 Content-Length（keep-alive 下前端不粘包）；Cache-Control: no-store
+# （数据接口永远不缓存）；do_GET/do_POST 顶层兜底——任何异常回 JSON 500，绝不裸断连接
+# （前端只见 network error 无法定位）。每请求先 _touch_activity（心跳）+ 跨源校验。
+# 新增接口注意三件安全事：①写接口裹 _lock；②用户可控路径拼文件名前过 basename/normpath
+# （参考 _send_static/_send_image）；③下载/更新类只信白名单源（_update_url_allowed）。
 class Handler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
 
@@ -1965,6 +2104,7 @@ class Handler(BaseHTTPRequestHandler):
             path = "/index.html"
         rel = urllib.parse.unquote(path).lstrip("/")
         full = os.path.normpath(os.path.join(APP_DIR, rel))
+        # 路径穿越拦截：normpath 折叠 ../ 后必须仍落在 APP_DIR 内（+os.sep 防 app-evil 前缀误放行）
         if not full.startswith(os.path.normpath(APP_DIR) + os.sep):
             return self._json({"error": "forbidden"}, 403)
         if not os.path.isfile(full):
@@ -2063,6 +2203,14 @@ try {
             return self._json({"ok": False, "error": str(e)}, 200)
 
     def _handle_save(self):
+        # ===== /api/save：全站唯一写盘入口（前端 persist 的落地点） =====
+        # target 白名单两组：list 域（items/outfits/food/events）+ dict 域（settings/wallet/
+        # habits/todos/timeline/tickets/plans），类型不符直接 400（脏数据不进盘，防下次加载炸）。
+        # 各域进盘前清洗口径不一（历史演进）：todos/timeline/tickets/plans 有已知键收口；
+        # items/outfits/food 只做 normalize_records；events/wallet/settings/habits 基本透传
+        # {**data, "schemaVersion"}——改数据结构时注意这条差异（详见下方各分支注释）。
+        # 空覆盖保护（allowEmpty，409）目前只覆盖 todos/plans 两域（v1.2.4/v1.3.0），其余域
+        # 误清空只能靠 .bak 回滚——新增集合域建议照 todos 分支补上同款保护。
         payload = json.loads(self._read_body().decode("utf-8"))
         target = payload.get("target")
         data = payload.get("data")
@@ -2095,6 +2243,8 @@ try {
                 _write_json(os.path.join(d, "settings.json"), {**data, "schemaVersion": SCHEMA_VERSION})
                 count = 1
             elif target == "wallet":
+                # 注意：钱包分支不做已知键收口，{**data} 全键透传进盘（含 payload 里的辅助字段），
+                # 读侧 load_db 只认已知键所以不炸，但盘上会攒脏键——动钱包结构时顺手评估是否收口
                 if isinstance(data.get("bills"), list):
                     data["bills"], _ = normalize_records(data["bills"], "wallet.bills", norm_warnings)
                 if isinstance(data.get("balances"), list):
@@ -2163,6 +2313,10 @@ try {
             header_blob, _, content = part.partition(b"\r\n\r\n")
             if b'name="file"' not in header_blob:
                 continue
+            # ---- 手写 multipart 解析（改它前先读，不用 cgi 是为免打包体积）----
+            # 按 boundary 切分取 name="file" 段；下面两行剥离逻辑是细活，语义见原注释。
+            # 边角提醒：末行 "--" 启发式只该处理"结束边界残留"，但按规范残留其实落不到内容段，
+            # 所以它更常命中的反而是"文件内容恰以 -- 结尾"的场景（会被裁掉 2 字节）。
             # 按 multipart 规范精确剥离：按 boundary 切分后，正文尾部恰好多一个
             # 分隔 CRLF；不能 rstrip 全剥——文件合法尾部的 \r\n / "--" 会被吃掉
             if content.endswith(b"\r\n"):
@@ -2484,6 +2638,14 @@ try {
                    {"Content-Disposition": 'attachment; filename="%s"' % fname})
 
     def _handle_restore(self, acc_id):
+        # ===== /api/restore：备份包恢复（两段式，安全关键） =====
+        # 第一段（无锁、不动盘）：tar 解包进内存逐成员校验——路径穿越过滤、JSON 可解析性、
+        #   schema 版本不能比当前 exe 新、manifest 成员齐全性。任一不过 → 400，现网数据零改动。
+        # 第二段（持 _lock）：恢复前整目录快照（copytree 到 <acc>_restore_bak_*，可回滚）→
+        #   tmp+os.replace 原子落盘。写失败回 500 并提示快照位置。
+        # tar 穿越防护三道（改这里别拆掉任何一道）：①".." 段过滤（x/../.. 形态也拦）；
+        #   ②dest=os.path.realpath 后必须落在账号目录内（symlink 逃逸也挡）；
+        #   ③member 必须是普通文件（isfile，链接/设备文件不进）。
         root = data_root()
         accounts = migrate_old_layout(root)
         if not acc_id:
@@ -2577,6 +2739,9 @@ try {
         return self._json({"ok": True, "snapshot": os.path.basename(snap)})
 
 
+# 单实例判定：connect 成功=端口已被占（多半是软件已在跑）→ 让位。
+# 已知边角（可接受）：探测与 bind 之间存在竞态窗口（TOCTOU），极小概率双实例抢端口；
+# connect 超时/被防火墙吞包的极端网络环境下判据会失真——本地回环场景实际无碍。
 def port_free(p):
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
@@ -2664,6 +2829,10 @@ def _manifest_fetch(base):
     return None
 
 
+# 改它注意（版本比较语义）：最终 hasUpdate 判定在双方都有 versionCode 时**只比 code**，
+# 语义版本不参与——四段版本 x.y.z.vN 每加一个 N 都必须人工提 versionCode（release.py
+# 的自动公式只算前三段），否则 v1→v2 会因 code 相同被判"已是最新"。若要放宽，
+# 改成 code 相等时回退 semver 比较（key 的选取逻辑已经是 code 优先、semver 兜底）。
 def check_update():
     """遍历全部镜像源、取版本号最高者。
 
@@ -2671,10 +2840,23 @@ def check_update():
     version.json 缓存（stale-while-revalidate 可达 24h），单源命中缓存
     会把真实新版误报成"已是最新"。cache-buster 逐源穿透缓存；只要任一
     源报出更高版本即认定有更新；全部失败才算"检测失败"（≠无更新）。
+    v1.3.1：优先 versionCode 整数比较（对 1.2.16.v1 式怪异版本串免疫，
+    杜绝"解析炸→误报无更新"）；两侧缺 code 时回退语义版本比较。
     """
     local = read_version_manifest()
     local_ver = semver_tuple(local.get("version", "0"))
-    best, best_ver, used = None, (0, 0, 0), ""
+    try:
+        local_code = int(local.get("versionCode") or 0)
+    except (TypeError, ValueError):
+        local_code = 0
+
+    def _vcode(d):
+        try:
+            return int(d.get("versionCode") or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    best, best_key, used = None, (0, 0, 0, 0), ""
     errors = []
     for base in build_manifest_urls(local):
         data = _manifest_fetch(base)
@@ -2682,18 +2864,29 @@ def check_update():
             errors.append("%s: unreachable" % base[:50])
             continue
         used = base
+        rc = _vcode(data)
         ver = semver_tuple(data.get("version", "0"))
-        if best is None or ver > best_ver:
-            best, best_ver = data, ver
-        if ver > local_ver:
+        # 比较键：versionCode 优先（两段拼接——code 存在时主导，相等再比语义串）
+        key = ((rc if rc else -1),) + tuple(ver)
+        if best is None or key > best_key:
+            best, best_key = data, key
+        if local_code and rc and rc > local_code:
             break  # 已确认有新版，无需再问其它源
+        if (not (local_code and rc)) and ver > local_ver:
+            break
     if not best:
         return {"ok": False, "error": "无法连接更新源", "details": errors[:3]}
+    rc = _vcode(best)
+    if local_code and rc:
+        # v1.3.2 试用修正：code 相等再比语义版本——四段版本 vN 递增若忘手动提 code，更新仍可见
+        has = rc > local_code or (rc == local_code and semver_tuple(best.get("version", "0")) > local_ver)
+    else:
+        has = semver_tuple(best.get("version", "0")) > local_ver
     return {
         "ok": True,
         "localVersion": local.get("version"),
         "remoteVersion": best.get("version"),
-        "hasUpdate": best_ver > local_ver,
+        "hasUpdate": has,
         "changelog": best.get("changelog") or [],
         "assets": best.get("assets") or {},
         "source": used,
@@ -2701,6 +2894,14 @@ def check_update():
 
 
 
+# ====== 应用内更新状态机（下载 → 校验 → 安装，后台线程 + 轮询观测） ======
+# 流程：/api/update/apply 收 URL（白名单校验）→ start_update_job 起后台线程 →
+#   _download_with_progress（直连+镜像兜底，逐源试）→ _verify_zip（zip-slip/CRC/结构校验，
+#   不过关绝不碰现网文件）→ _stage_and_install（解压 update-staging + 先备份数据 + 写
+#   pending 标记 + 生成 updater.cmd 拉起替换）→ 约 0.8s 后 os._exit 让出文件句柄。
+# 前端 /api/update/status 轮询 UPDATE_STATE（percent 由 downloaded/total 算，total 为 0 时归 0）。
+# UPDATE_STATE 由 _update_lock 保护（下载线程写 / HTTP 线程读）——与全局 _lock 分开，
+# 避免下载全程占着数据锁。state 枚举：idle/downloading/failed/done。
 UPDATE_STATE = {
     "state": "idle",
     "downloaded": 0,
@@ -2827,9 +3028,12 @@ def _verify_zip(data):
         bad = zf.testzip()
         if bad is not None:
             raise IOError("corrupt entry: %s" % bad)
+        # 反斜杠统一成 / 再切段（Windows 打包的 zip 可能用 \）——先归一再判穿越，防绕过
         names = [n.replace(chr(92), "/") for n in zf.namelist()]
         for n in names:
             segs = n.split("/")
+            # zip-slip 拦截三条件：绝对路径（/ 开头）/ ".." 段 / 首段带盘符（C: 形态）。
+            # 任一命中即整包拒绝（不是跳过单条）——更新包里出现这类成员只可能是攻击或损坏。
             if n.startswith("/") or ".." in segs or (segs and ":" in segs[0]):
                 raise IOError("unsafe entry: %s" % n)  # zip-slip：绝对路径/盘符/.. 一律拒绝
         if not any(n.endswith("app/serve.py") for n in names):
@@ -2877,6 +3081,9 @@ def _updater_cmd_lines(new_ver=""):
         'if not errorlevel 1 goto COPY_OK',
         'if %cpy% LSS 3 (ping -n 3 127.0.0.1 >nul & goto COPYEXE)',
         'echo copy exe failed (old exe may be reused)>>"%~dp0update-restart.log"',
+        # 改它注意：三次拷贝全失败只记 update-restart.log 就落到 :COPY_OK 继续走——
+        # 下面的完成标记 rename 照常执行、bat 照常重启（此时 exe 还是旧的）。
+        # "复制失败不落 done"目前只靠 v1.2.8 的"先替换后落定"顺序保证，未拦这条失败分支。
         ':COPY_OK',
         r'if exist "update-staging\lovelife.bat" copy /y "update-staging\lovelife.bat" "lovelife.bat" >nul',
         r'if exist "update-staging\version.json" copy /y "update-staging\version.json" "version.json" >nul',
@@ -2918,6 +3125,10 @@ def _backup_data_root(tag):
         return ""
 
 
+# 改它注意（安装时序契约）：现网文件在 updater.cmd 跑起来之前一个字节都不动——
+# 解压只进 update-staging/（失败整目录删掉重来）；update-done 先写 pending、
+# updater.cmd 全部替换成功后才 rename 落定。乱序（先落 done 再替换）会"装失败也报完成"。
+# 更新前 _backup_data_root 把数据根整份拷到 backups/（zip 不含 data/，这是误删唯一退路）。
 def _stage_and_install(data):
     """解压到 update-staging，校验通过后交给 updater.cmd 做替换（现网文件不动到最后一刻）"""
     _backup_data_root("update")
@@ -2985,6 +3196,9 @@ def _cleanup_runtime_dirs():
         pass
 
 
+# 启动顺序有意：端口占用检查 → 清理残留 runtime/_MEI 目录 → 确保数据根存在 →
+# 起空闲退出看门狗线程 → ThreadingHTTPServer 永久服务。改启动流程时保持
+# "数据根先建好再对外服务"，否则第一个请求可能撞上未初始化目录。
 def main():
     if not port_free(PORT):
         # 端口被占：多半是软件已在运行；静默退出（bat 侧会直接开窗）

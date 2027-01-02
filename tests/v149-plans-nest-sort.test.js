@@ -1,10 +1,10 @@
 /* v149-plans-nest-sort.test.js — v1.3.0 六期：自动嵌套 / 中文标签 / 类别排序
-   N1  季+月混挂年下 → 月自动挂进所属季（全链同步：月→季→年）
+   N1  季+月窗口共存 → 更新月窗口全链同步（v1.3.1 观察视图）
    N2  periodShort 全中文（2季度/第22周/29日）
    N3  详情弹窗无说明备注 + 创建时间为 YYYY-MM-DD HH:MM
    N4  类别排序上下移（顺序=分组顺序=下拉顺序）
-   N5  挂接也触发嵌套（月挂到有季的年下 → 进所属季）
-   N6  孙级轨迹合并：年→季→月三层，月轨迹进年详情（标注来源） */
+   N5  挂接月目标 → 转观察窗口（v1.3.1）
+   N6  月窗口更新→年详情可见（v1.3.1） */
 'use strict';
 const { makeWindow, waitFor, waitMain, lastModal, assert } = require('./helpers/harness');
 
@@ -18,29 +18,29 @@ function monthKey(d) {
 async function main() {
   const y = new Date().getFullYear();
 
-  cur = 'N1 季+月混挂 → 月进季，全链同步';
+  cur = 'N1 季+月阶段共存 → 更新月窗口，全链同步（内容在母目标）';
   {
     const w = makeWindow({ data: {
-      plans: { goals: [
-        { id: 'gy', title: '年', period: 'year', periodKey: String(y), mode: 'manual', target: 100, unit: '本', current: 0, status: 'active' },
-        { id: 'q1', parentId: 'gy', title: '季1', period: 'quarter', periodKey: y + '-Q1', mode: 'manual', target: 25, unit: '本', current: 0, status: 'active' },
-        { id: 'm1', parentId: 'gy', title: '月1', period: 'month', periodKey: y + '-01', mode: 'manual', target: 8, unit: '本', current: 5, status: 'active' }
-      ] }
+      plans: {
+        goals: [{ id: 'gy', title: '年', period: 'year', periodKey: String(y), mode: 'manual', target: 24, unit: '本', current: 3, status: 'active', log: [] }],
+        stages: [
+          { id: 'sq4', goalId: 'gy', period: 'quarter', periodKey: y + '-Q4', title: '', target: 6, createdAt: 1, updatedAt: 1 },
+          { id: 'sm12', goalId: 'gy', period: 'month', periodKey: y + '-12', title: '', target: 3, createdAt: 1, updatedAt: 1 }
+        ]
+      }
     } });
     await waitMain(w);
     const S = w.Storage, M = w.Models;
-    w.App.go('plans'); // 触发 reconcile 自愈嵌套
-    await waitFor(function () {
-      return S.getDB().plans.goals.filter(function (g) { return g.id === 'm1'; })[0].parentId === 'q1' ? true : null;
-    }, { label: '月未自动挂进季' });
-    // 更新月进度 → 季 + 年 同步
-    const m1 = S.getDB().plans.goals.filter(function (g) { return g.id === 'm1'; })[0];
-    await S.savePlan(Object.assign({}, m1, { current: 8 }), { value: 3, note: '', auto: false });
+    // 更新 12 月窗口 +5 → 记母目标轨迹（时间在 12 月窗内）
+    const gy0 = S.getDB().plans.goals[0];
+    await S.savePlan(Object.assign({}, gy0, { current: gy0.current + 5 }), { t: y + '-12-15T10:00:00', value: 5, note: '月更', auto: false });
+    await new Promise(function (r) { setTimeout(r, 300); });
     const db = S.getDB();
-    const q1 = db.plans.goals.filter(function (g) { return g.id === 'q1'; })[0];
-    const gy = db.plans.goals.filter(function (g) { return g.id === 'gy'; })[0];
-    assert(M.planProgress(db, q1).current === 8, '季应同步 8，实为 ' + M.planProgress(db, q1).current);
-    assert(M.planProgress(db, gy).current === 8, '年应同步 8（不双计），实为 ' + M.planProgress(db, gy).current);
+    const gy = db.plans.goals[0];
+    // 全链同步：母目标、季窗口、月窗口三处一致可见
+    assert(M.planProgress(db, gy).current === 8, '母目标应 8，实为 ' + M.planProgress(db, gy).current);
+    assert(M.planStageProgress(db, gy, db.plans.stages[0]).actual === 5, 'Q4 窗口应 5（全链同步），实为 ' + M.planStageProgress(db, gy, db.plans.stages[0]).actual);
+    assert(M.planStageProgress(db, gy, db.plans.stages[1]).actual === 5, '12月 窗口应 5，实为 ' + M.planStageProgress(db, gy, db.plans.stages[1]).actual);
     console.log('PASS N1. ' + cur);
   }
 
@@ -105,51 +105,60 @@ async function main() {
     console.log('PASS N4. ' + cur);
   }
 
-  cur = 'N5 挂接触发嵌套（月挂进有季的年下）';
+  cur = 'N5 挂接月目标 → 转观察窗口（有季共存，窗口独立）';
   {
     const w = makeWindow({ data: {
-      plans: { goals: [
-        { id: 'gy', title: '年', period: 'year', periodKey: String(y), mode: 'manual', target: 100, unit: '本', current: 0, status: 'active' },
-        { id: 'q3', parentId: 'gy', title: '季3', period: 'quarter', periodKey: y + '-Q3', mode: 'manual', target: 25, unit: '本', current: 0, status: 'active' },
-        { id: 'm9', title: '月9', period: 'month', periodKey: y + '-09', mode: 'manual', target: 8, unit: '本', current: 2, status: 'active' }
-      ] }
+      plans: {
+        goals: [
+          { id: 'gy', title: '年', period: 'year', periodKey: String(y), mode: 'manual', target: 24, unit: '本', current: 0, status: 'active', log: [] },
+          { id: 'm9', title: '月9', period: 'month', periodKey: y + '-09', mode: 'manual', target: 3, unit: '本', current: 2, status: 'active', log: [] }
+        ],
+        stages: [{ id: 'sq3', goalId: 'gy', period: 'quarter', periodKey: y + '-Q3', title: '', target: 6, createdAt: 1, updatedAt: 1 }]
+      }
     } });
     await waitMain(w);
-    const S = w.Storage;
-    await S.attachStage('gy', 'm9'); // 挂到年下
-    const m9 = S.getDB().plans.goals.filter(function (g) { return g.id === 'm9'; })[0];
-    assert(m9.parentId === 'q3', '月应自动嵌进所属季（Q3），实为 ' + m9.parentId);
+    const S = w.Storage, M = w.Models;
+    await S.attachAsStage('gy', 'm9');
+    await new Promise(function (r) { setTimeout(r, 300); });
+    const db = S.getDB();
+    assert(db.plans.goals.length === 1, '原目标删除（内容并入）');
+    const gy = db.plans.goals[0];
+    assert(M.planProgress(db, gy).current === 2, '母目标并入 2');
+    const stages = M.planStages(db, 'gy');
+    assert(stages.length === 2, '月+季两窗口共存，实为 ' + stages.length);
+    const m9 = stages.filter(function (s) { return s.period === 'month'; })[0];
+    assert(M.planStageProgress(db, gy, m9).actual === 2, '月窗口观察=2');
+    const sq = stages.filter(function (s) { return s.period === 'quarter'; })[0];
+    assert(M.planStageProgress(db, gy, sq).actual === 2, '季窗口观察=2（含月内容，不双计）');
     console.log('PASS N5. ' + cur);
   }
 
-  cur = 'N6 孙级轨迹合并（月轨迹进年详情）';
+  cur = 'N6 月窗口更新 → 年详情可见（内容全在母目标）';
   {
-    const mk = monthKey(); // 当前月（视图渲染需命中当前期次键）
-    const qk = y + '-Q' + (Math.floor(new Date().getMonth() / 3) + 1);
+    const mk = monthKey();
     const w = makeWindow({ data: {
-      plans: { goals: [
-        { id: 'gy', title: '年', period: 'year', periodKey: String(y), mode: 'manual', target: 100, unit: '本', current: 0, status: 'active', log: [] },
-        { id: 'q2', parentId: 'gy', title: '季', period: 'quarter', periodKey: qk, mode: 'manual', target: 25, unit: '本', current: 0, status: 'active', log: [] },
-        { id: 'm5', parentId: 'q2', title: '月', period: 'month', periodKey: mk, mode: 'manual', target: 8, unit: '本', current: 5, status: 'active',
-          log: [{ t: mk + '-02T10:00:00', value: 5, note: '读5本', auto: false }] }
-      ] }
+      plans: {
+        goals: [{ id: 'gy', title: '年', period: 'year', periodKey: String(y), mode: 'manual', target: 24, unit: '本', current: 0, status: 'active', log: [] }],
+        stages: [{ id: 'sm', goalId: 'gy', period: 'month', periodKey: mk, title: '月', target: 3, createdAt: 1, updatedAt: 1 }]
+      }
     } });
     await waitMain(w);
+    const S = w.Storage;
+    const gy0 = S.getDB().plans.goals[0];
+    await S.savePlan(Object.assign({}, gy0, { current: 5 }), { t: mk + '-15T10:00:00', value: 5, note: '读5本', auto: false });
+    await new Promise(function (r) { setTimeout(r, 300); });
     const doc = w.document;
     w.App.go('plans');
     await waitFor(function () { return doc.getElementById('pl-add') ? true : null; }, { label: '计划页未渲染' });
-    doc.querySelector('[data-plan-period="year"]').click(); // 切年签看年目标
-    await waitFor(function () {
-      return doc.querySelector('[data-plan-edit="gy"]') ? true : null;
-    }, { label: '年卡片未渲染' });
+    doc.querySelector('[data-plan-period="year"]').click();
+    await waitFor(function () { return doc.querySelector('[data-plan-edit="gy"]') ? true : null; }, { label: '年卡未渲染' });
     doc.querySelector('[data-plan-edit="gy"]').closest('.pl-card').querySelector('.pl-title').click();
     const m = await waitFor(function () {
       const mm = lastModal(doc);
       return mm && mm.querySelector('#lg-list') ? mm : null;
     }, { label: '详情弹窗未开' });
     const txt = m.querySelector('#lg-list').textContent;
-    assert(txt.indexOf('读5本') >= 0, '月（孙级）轨迹应合并进年详情，实为 ' + txt.slice(0, 80));
-    assert(txt.indexOf('月') >= 0, '应标注来源目标名（月）');
+    assert(txt.indexOf('读5本') >= 0, '月窗口更新应记入母目标轨迹（年详情可见），实为 ' + txt.slice(0, 80));
     console.log('PASS N6. ' + cur);
   }
 

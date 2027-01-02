@@ -6,6 +6,7 @@ window.FoodView = (function () {
   const UI = window.UI;
 
   let calYear, calMonth;
+  // 月锚点（模块级）：翻月/跳转都改它；resetState 清空回「本月」
 
   function render(root) {
     const db = S.getDB();
@@ -23,6 +24,7 @@ window.FoodView = (function () {
         byDate[r.date].push(r);
       }
     });
+    // 当月记录按日分桶 byDate：日历格渲染、餐别筛选、点格录入全部围绕它
 
     let cells = '';
     for (let i = 0; i < startDow; i++) cells += '<div class="cal-cell cal-empty"></div>';
@@ -49,6 +51,7 @@ window.FoodView = (function () {
         (recs.length ? UI.calAddMini() : '') + '</div>' +
         (imgs.length
           ? '<div class="cal-cover" data-carousel=\'' + JSON.stringify(imgs).replace(/'/g, '&#39;') + '\'>' +
+          // 轮播元数据塞进单引号属性 data-carousel：JSON.stringify 后把单引号转义为 &#39; 防属性截断
           '<img data-path="' + U.escapeHtml(imgs[0].p) + '"/>' +
           (imgs.length > 1
             ? UI.calNav() +
@@ -211,6 +214,8 @@ window.FoodView = (function () {
   let mealFilterOf = {};
 
   function openEditor(dateStr, rec, presetMeal) {
+    // 单弹窗三用：新建（顶部带当日已有列表）/编辑/生成账单；rec 入参会被重赋值为兜底对象——
+    // 判「是否编辑」一律用 isEdit，勿再判 rec 真假（见 renderExisting 注）
     const db = S.getDB();
     const existing = rec ? [] : db.food.filter(function (f) { return f.date === dateStr; });
     const cuisines = db.categories.foodCuisine || [];
@@ -257,7 +262,7 @@ window.FoodView = (function () {
         meals.map(function (t) {
           return '<option value="' + U.escapeHtml(t) + '"' + (rec.meal === t ? ' selected' : '') + '>' + U.escapeHtml(t) + '</option>';
         }).join('') + '</select></label>' +
-        '<label><span class="f-label">价格 <span class="req-star"> *</span></span><input type="number" step="0.01" min="0" name="price" value="' + rec.price + '"></label>' +
+        '<label><span class="f-label">价格 <span class="req-star"> *</span></span><input type="number" step="0.01" min="0" name="price" value="' + U.escapeHtml(String(rec.price == null ? '' : rec.price)) + '"></label>' +
         '<label><span class="f-label">菜名/描述</span><input name="name" value="' + U.escapeHtml(rec.name || '') + '"></label>' +
         // 甲10：评分/饱腹感 0~5、热量/价格 ≥0，输入约束 + validateFood 范围校验双保险
         // 0 星是有效评分：显示 0 而不是空（空=未评分，与 0 星语义不同，混同会丢评分）

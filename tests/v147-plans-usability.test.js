@@ -5,7 +5,7 @@
    U4  卡片不显示截止日（数据保留）
    U5  空态筛选感知（「该类别下暂无目标」）
    U6  删类别后筛选不悬空（自动清空，列表不全空）
-   U7  编辑器聚合字段禁用（有阶段时目标值/进度只读）
+   U7  编辑器字段恒可编辑（有阶段不派生）——v1.3.1
    U8  手选「进行中」保存 100% 目标不被翻回 done
    U9  父卡轨迹取「父+子」最近一条
    U10 空态新建自动带当前筛选类别 */
@@ -157,13 +157,13 @@ async function main() {
     console.log('PASS U6. ' + cur);
   }
 
-  cur = 'U7 编辑器聚合字段禁用';
+  cur = 'U7 编辑器字段恒可编辑（有阶段不派生）';
   {
     const w = makeWindow({ data: {
-      plans: { goals: [
-        { id: 'gy', title: '父', period: 'year', periodKey: String(y), mode: 'manual', target: 50, unit: '本', current: 0, status: 'active' },
-        { id: 'q1', parentId: 'gy', title: '子', period: 'quarter', periodKey: y + '-Q1', mode: 'manual', target: 13, unit: '本', current: 0, status: 'active' }
-      ] }
+      plans: {
+        goals: [{ id: 'gy', title: '父', period: 'year', periodKey: String(y), mode: 'manual', target: 50, unit: '本', current: 3, status: 'active', log: [] }],
+        stages: [{ id: 'q1', goalId: 'gy', period: 'quarter', periodKey: y + '-Q1', title: '', target: 13, createdAt: 1, updatedAt: 1 }]
+      }
     } });
     await waitMain(w);
     const doc = w.document;
@@ -176,8 +176,9 @@ async function main() {
       const mm = lastModal(doc);
       return mm && mm.querySelector('#pl-target') ? mm : null;
     }, { label: '编辑弹窗未开' });
-    assert(m.querySelector('#pl-target').disabled, '聚合卡目标值应禁用');
-    assert(m.textContent.indexOf('自动汇总') >= 0, '应有自动汇总提示');
+    assert(!m.querySelector('#pl-target').disabled, '目标值应可编辑（内容在母目标）');
+    assert(!m.querySelector('#pl-current').disabled, '当前值应可编辑');
+    assert(m.querySelector('#pl-target').value === '50', '目标值应显存值 50');
     console.log('PASS U7. ' + cur);
   }
 
@@ -266,24 +267,29 @@ async function main() {
     console.log('PASS U10. ' + cur);
   }
 
-  cur = 'U11 改挂往返不双计（值随子走）';
+  cur = 'U11 挂接合并后不双计（再挂同一目标被拒）';
   {
     const w = makeWindow({ data: {
       plans: { goals: [
-        { id: 'pa', title: '父A', period: 'year', periodKey: String(y), mode: 'manual', target: 30, unit: '本', current: 0, status: 'active' },
-        { id: 'pb', title: '父B', period: 'year', periodKey: String(y), mode: 'manual', target: 30, unit: '本', current: 0, status: 'active' },
-        { id: 'ca', parentId: 'pa', title: '子', period: 'quarter', periodKey: y + '-Q1', mode: 'manual', target: 10, unit: '本', current: 4, status: 'active' }
+        { id: 'pa', title: '父A', period: 'year', periodKey: String(y), mode: 'manual', target: 30, unit: '本', current: 0, status: 'active', log: [] },
+        { id: 'pb', title: '父B', period: 'year', periodKey: String(y), mode: 'manual', target: 30, unit: '本', current: 0, status: 'active', log: [] },
+        { id: 'ca', title: '子', period: 'quarter', periodKey: y + '-Q1', mode: 'manual', target: 10, unit: '本', current: 4, status: 'active', log: [] }
       ] }
     } });
     await waitMain(w);
     const S = w.Storage, M = w.Models;
     const pOf = id => S.getDB().plans.goals.filter(g => g.id === id)[0];
-    const total = id => M.planProgress(S.getDB(), pOf(id)).current;
-    const t0 = total('pa'); // 0+4=4
-    await S.attachStage('pb', 'ca'); // 改挂到 B
-    assert(total('pb') === 4, '新父应 4，实为 ' + total('pb'));
-    await S.attachStage('pa', 'ca'); // 改挂回来
-    assert(total('pa') === t0, '改挂往返后 A 总数应回到 ' + t0 + '（不双计），实为 ' + total('pa'));
+    const total = id => { const p = pOf(id); return p ? M.planProgress(S.getDB(), p).current : null; };
+    await S.attachAsStage('pa', 'ca'); // 内容并入 A → ca 删除
+    await new Promise(r => setTimeout(r, 300));
+    assert(total('pa') === 4, 'A 应 4，实为 ' + total('pa'));
+    assert(total('pb') === 0, 'B 不动，实为 ' + total('pb'));
+    // ca 已删：再挂到 B 应失败（防双计：同一内容不得进两个母目标）
+    let rejected = false;
+    await S.attachAsStage('pb', 'ca').catch(() => { rejected = true; });
+    assert(rejected, '再挂同一目标应被拒');
+    assert(total('pb') === 0, 'B 仍 0（不双计），实为 ' + total('pb'));
+    assert(total('pa') === 4, 'A 仍 4，实为 ' + total('pa'));
     console.log('PASS U11. ' + cur);
   }
 

@@ -1,4 +1,9 @@
-/* views-home.js — 我的主页（v1.1.2）：快捷记录 / 打卡 / 天气穿搭推荐 / 概览提醒 */
+/* views-home.js — 我的主页（v1.1.2）：快捷记录 / 打卡 / 天气穿搭推荐 / 概览提醒
+   维护提示（改前先读）：
+   ① 局部重绘各自收口：待办 redrawTodos、习惯 redrawHabits、打卡行 redrawChecks、速览 redrawPlansBrief——
+      都是「换节点 + 重绑」，禁止整页 refresh（会弹回页首，违反交互铁律）；
+   ② 习惯热力会话态 habView（周/月）+ habAnchor（锚日）：翻页动锚、切视图保锚、「今天」回锚、跨天自动跟随；
+   ③ 打卡与人生计划联动：任何习惯打卡入口收尾都 redrawPlansBrief() 刷速览卡。 */
 window.HomeView = (function () {
   const S = window.Storage;
   const U = window.Utils;
@@ -20,6 +25,9 @@ window.HomeView = (function () {
     return ['周日', '周一', '周二', '周三', '周四', '周五', '周六'][new Date().getDay()];
   }
 
+  /* 主渲染：问候/日期 hero → 五大快捷记录 → 打卡行 → 待办周视图 → 双列（天气+倒计时+计划速览 / 概览+习惯热力）。
+     改它注意：最前面是跨天锚日跟随（用户不翻页时锚随今天走，防常驻旧锚错周/月）；
+     末尾 bind() 全量重绑 + bindHeadResponsive() 卡头两态响应式。 */
   function render(root) {
     const db = S.getDB();
     const t = today();
@@ -137,7 +145,8 @@ window.HomeView = (function () {
     return { txt: txt, ms: ms, prog: Math.max(0, Math.min(1, 1 - ms / 86400000)) };
   }
   /* 逐日视图（v1.2.0）：选中日实例——未决按绝对截止（倒计时）升序 + 已决垫底；
-     今天视图附带近 7 天逾期未决（"到时不消失"停留语义） */
+     今天视图附带近 7 天逾期未决（"到时不消失"停留语义）。
+     注意：仅旧逐日卡 todoCardHTML 调用，当前 render 已改走 todoWeekHTML 周视图 */
   let todoViewDate = ''; // '' = 今天
   function todoDayList(dateStr, now) {
     const defs = ((S.getDB().todos || {}).defs || []);
@@ -258,6 +267,8 @@ window.HomeView = (function () {
       '</div>' +
       '<div class="panel-body"><div class="todo-week">' + cols + '</div></div></div>';
   }
+  /* 旧逐日待办卡（v1.2.0）：当前 render 已用 todoWeekHTML 周视图（v1.2.2 拍板），
+     本函数暂未被调用——保留作回退/复用，删前先确认没有隐藏引用 */
   function todoCardHTML() {
     const now = new Date();
     const today = U.todayStr(now);
@@ -315,7 +326,9 @@ window.HomeView = (function () {
       '</div></div>';
   }
 
-  /* 待办编辑（新建/编辑）：名称/日期/时刻/循环/提醒/关联习惯（双向同步自选） */
+  /* 待办编辑（新建/编辑）：名称/日期/时刻/循环/提醒/关联习惯（双向同步自选）。
+     改它注意：linkHabitId 双向同步（完成待办=打卡、习惯打卡反向同步）；「＋新建同名习惯」先建 def 再绑 id；
+     dueDate 跟随改期仅当原 dueDate==date（拍板 9，独立跨天行程保持原到达日）；weekly 必须勾星期，否则拒存 */
   function openTodoEditor(def, onSaved) {
     const isNew = !def;
     def = def || {
@@ -571,7 +584,10 @@ window.HomeView = (function () {
   /* 倒计时卡列表：cds = [{c, left}]（render 已算好剩余天数并排序）。
      过期折叠（v1.1.9 拍板 3）：过期的**一次性**倒计时收进「已过期 · N」折叠组（默认收起、不删除）；
      每年循环不过期（永远有下个周年）不进折叠组 */
-  /* 人生计划速览（v1.3.0）：本期活跃目标一瞥（跨日/周/月/季/年），点击直达 */
+  /* 人生计划速览（v1.3.0）：本期活跃目标一瞥（跨日/周/月/季/年），点击直达。
+     深链语义（#21）：data-plan-period/key 先 PlansView.goto 对齐周期档/期次再跳页；「全部」按钮不带 key。
+     联动：习惯打卡后 redrawPlansBrief() 就地换节点重算百分比（见该函数）。
+     （注：上方「倒计时卡列表」注释块描述的是 countdownsHTML，历史排版落在本函数之前） */
   function planBriefHTML() {
     const db = S.getDB();
     const Mo = window.Models;
@@ -597,6 +613,9 @@ window.HomeView = (function () {
       '<div class="panel-body">' + (rows || '<p class="muted small">本期暂无进行中的目标——去「人生计划」定一个吧</p>') + '</div></div>';
   }
 
+  /* 倒计时卡列表：cds = [{c, left}]（render/cdListNow 已算好剩余天数并排序，口径两处必须一致）。
+     过期折叠（v1.1.9 拍板 3）：过期的**一次性**倒计时收进「已过期 · N」折叠组（默认收起、不删除）；
+     每年循环不过期（永远有下个周年）不进折叠组 */
   function countdownsHTML(cds) {
     const expired = cds.filter(function (x) { return isFinite(x.left) && x.left < 0 && x.c.repeat !== 'year'; });
     const active = cds.filter(function (x) { return !(isFinite(x.left) && x.left < 0 && x.c.repeat !== 'year'); });
@@ -619,6 +638,8 @@ window.HomeView = (function () {
       '</div></div>';
   }
 
+  /* 倒计时编辑（新增/改/删）：目标日期校验真实日历日；
+     落盘失败回滚内存（saveSettings 失败时还原/撤新增），防内存与磁盘分叉——改它注意别省回滚 */
   function openCountdownEditor(rec) {
     const editing = !!rec;
     UI.modal({
@@ -701,7 +722,10 @@ window.HomeView = (function () {
   /* ---------- 热力打卡（v1.1.5）：月视图（首页），数据域 habits ----------
      视图状态（v1.2.x 拍板 2）：habView='week'|'month'（会话态，默认月）；
      habAnchor='YYYY-MM-DD' 锚日（默认今天）——月=锚日所在月、周=锚日所在周；
-     翻页移动锚日（月=±1 月、周=±7 天）、周/月切换保持锚日、「今天」跳回今天。 */
+     翻页移动锚日（月=±1 月、周=±7 天）、周/月切换保持锚日、「今天」跳回今天。
+     勘误：现默认**周**视图（habView 初始化见下方 v1.2.3 拍板，本段「默认月」为旧文案）。
+     格子交互（改它注意）：check 型点格=toggle；count 型今日格=点 +1/右键 −1、历史格=小编辑弹层；
+     未来格 disabled；周视图=表格（习惯名行×7 格）、月视图=每习惯一卡，格子/统计/done 态与卡片同源。 */
   let habView = 'week'; // v1.2.3 拍板：默认周视图
   let habAnchor = (function () {
     const d = new Date();
@@ -914,6 +938,7 @@ window.HomeView = (function () {
     return m;
   }
 
+  /* 习惯编辑：check/count 类型、渐变最深次数（count 专属）、颜色（快捷色块+颜色盘双向联动）、格心显数 */
   function openHabitEditor(def) {
     const editing = !!def;
     const color = (def && def.color) || HABIT_COLORS[0];
@@ -998,6 +1023,8 @@ window.HomeView = (function () {
     });
   }
 
+  /* 习惯热力事件绑定：视图切换/锚日导航/格子打卡/编辑入口。
+     重绑语义：redrawHabits 换整块节点后以 document 为根重新走本函数，旧监听随节点回收（不会双绑） */
   function bindHabits(root) {
     const box = root.querySelector('#home-habits');
     if (!box) return;
@@ -1120,7 +1147,8 @@ window.HomeView = (function () {
     }
   }
 
-  /* 人生计划速览局部重绘（v1.3.0 二期）：打卡后百分比/进度条即时联动（redrawHabits 同款换节点） */
+  /* 人生计划速览局部重绘（v1.3.0 二期）：打卡后百分比/进度条即时联动（redrawHabits 同款换节点）。
+     换节点后必须重绑深链（事件是按节点绑定的）；重绑的 data-plan-go 处理要与 bind() 保持一致口径 */
   function redrawPlansBrief() {
     const host = document.getElementById('home-plans');
     if (!host || !planBriefHTML) return;
@@ -1137,6 +1165,9 @@ window.HomeView = (function () {
           const per = el.getAttribute('data-plan-period');
           if (per && window.PlansView && window.PlansView.goto) {
             window.PlansView.goto(per, el.getAttribute('data-plan-key'));
+          } else if (window.PlansView && window.PlansView.resetState) {
+            // 「全部」分支：清深链残留态（与首绑路径一致，v1.3.2 试用修正）
+            window.PlansView.resetState();
           }
           if (window.App && window.App.go) window.App.go('plans');
         });
@@ -1265,6 +1296,7 @@ window.HomeView = (function () {
       }).join('') + '</span>' +
       '<span class="home-check-state">已打卡 ' + (foodDone || []).length + ' 顿</span></div>';
   }
+  /* 打卡行局部重绘：换 #home-checks 节点 + 重绑；顺带同步刷新「今日概览」（拍板 2：打卡后即时） */
   function redrawChecks() {
     const box = document.getElementById('home-checks');
     if (!box) { window.App.refresh(); return; }
@@ -1288,6 +1320,8 @@ window.HomeView = (function () {
       ov.outerHTML = overviewHTML(todayBills, todayExp, todayInc, outfitDone, foodDone);
     }
   }
+  /* 打卡行事件：穿搭/美食主钮=开对应编辑器；分餐格点=打开美食编辑器**添加该餐**（非直接打卡，
+     与美食日历同语义）；hover −=撤销该餐最近一条（只动本餐别防删错，stopPropagation 防误触格子） */
   function bindChecks(root, outfitDone, foodDone) {
     const oc = root.querySelector('#hc-outfit');
     if (oc) oc.addEventListener('click', function () {
@@ -1424,6 +1458,8 @@ window.HomeView = (function () {
     // hover 预览卡已按拍板移除（曾固定浮层滞留左下角）
   }
 
+  /* 总绑定入口：待办 / 计划速览深链 / 五大快捷 / 打卡行 / 天气推荐 / 倒计时 / 习惯热力。
+     速览深链两分支：带 data-plan-period → PlansView.goto 对齐期次；「全部」→ resetState 清残留态再跳页 */
   function bind(root, outfitDone, foodDone) {
     // v1.2.0 待办事项交互（独立绑定，局部重绘用同一入口）
     bindTodoCards(root);
@@ -1441,19 +1477,19 @@ window.HomeView = (function () {
         if (window.App && window.App.go) window.App.go('plans');
       });
     });
-    root.querySelector('#hq-digital').addEventListener('click', function () {
+    const _hqD = root.querySelector('#hq-digital'); if (_hqD) _hqD.addEventListener('click', function () {
       window.Views.openItemEditor(null, 'digital');
     });
-    root.querySelector('#hq-clothing').addEventListener('click', function () {
+    const _hqC = root.querySelector('#hq-clothing'); if (_hqC) _hqC.addEventListener('click', function () {
       window.Views.openItemEditor(null, 'clothing');
     });
-    root.querySelector('#hq-life').addEventListener('click', function () {
+    const _hqL = root.querySelector('#hq-life'); if (_hqL) _hqL.addEventListener('click', function () {
       window.Views.openItemEditor(null, 'life');
     });
-    root.querySelector('#hq-bill').addEventListener('click', function () {
+    const _hqB = root.querySelector('#hq-bill'); if (_hqB) _hqB.addEventListener('click', function () {
       window.WalletView.openBillForm(null);
     });
-    root.querySelector('#hq-ticket').addEventListener('click', function () {
+    const _hqT = root.querySelector('#hq-ticket'); if (_hqT) _hqT.addEventListener('click', function () {
       // 直接弹「添加票据」（与其他四个快捷按钮直开编辑器的行为一致，v1.2.7）
       window.TicketsView.openEditor(null);
     });

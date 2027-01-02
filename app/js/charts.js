@@ -11,6 +11,7 @@ window.Charts = (function () {
     return String(t == null ? '' : t)
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
+  // 口径：凡拼进 SVG/HTML 的用户可控文本（label/name/valueText/标题）必须过 esc()；纯数字可直拼
 
   function svgEl(w, h) {
     return '<svg viewBox="0 0 ' + w + ' ' + h + '" width="100%" height="' + h + '" xmlns="http://www.w3.org/2000/svg" style="overflow:visible">';
@@ -103,6 +104,7 @@ window.Charts = (function () {
         s += '<circle cx="' + (lx + 4) + '" cy="' + (padT - 20) + '" r="4" fill="' + se.color + '"/>';
         s += '<text x="' + (lx + 12) + '" y="' + (padT - 16) + '" font-size="11" fill="#6e6e73">' + esc(se.name) + '</text>';
         lx += 12 + String(se.name).length * 12 + 14;
+        // 图例横排按「12px/字符」估宽推进；中文名偏宽可能挤叠——调字号/间距要同步改这行
       });
     }
     const every = Math.ceil(data.length / 8);
@@ -175,9 +177,10 @@ window.Charts = (function () {
       }
       angle = a2;
     });
+      // centerText/centerSub 调用方直插（不走 esc）：只能传内部常量/已格式化金额，勿传用户输入
     if (opts.centerText) {
-      s += '<text x="' + cx + '" y="' + (cy - 2) + '" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">' + opts.centerText + '</text>';
-      s += '<text x="' + cx + '" y="' + (cy + 16) + '" text-anchor="middle" font-size="10" fill="#94a3b8">' + (opts.centerSub || '') + '</text>';
+      s += '<text x="' + cx + '" y="' + (cy - 2) + '" text-anchor="middle" font-size="16" font-weight="700" fill="#0f172a">' + esc(String(opts.centerText)) + '</text>';
+      s += '<text x="' + cx + '" y="' + (cy + 16) + '" text-anchor="middle" font-size="10" fill="#94a3b8">' + esc(String(opts.centerSub || '')) + '</text>';
     }
     s += '</svg>';
     // 常驻图例（v1.0.7）：色点 + 名称 + 数值 + 占比，色块代指一目了然（opts.legend===false 可关）

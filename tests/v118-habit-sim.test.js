@@ -194,7 +194,13 @@ async function main() {
     await S.saveHabitDef({ id: 'h1', name: '运动', color: '#aecbfa', type: 'check', max: 5, showNum: true });
     assert(S.habitCountOf('h1', dayN(3)) === 5, '数字记录应保留');
     const hb2 = await home(w);
-    const cell2 = hb2.querySelector('[data-hb-cell="h1"][data-date="' + dayN(3) + '"]');
+    let cell2 = hb2.querySelector('[data-hb-cell="h1"][data-date="' + dayN(3) + '"]');
+    if (!cell2) { // 月初跨月：回翻一月定位历史格（dayN(3) 最多跨 1 月）
+      const mv = hb2.querySelector('[data-hb-mv="-1"]');
+      if (mv) { mv.click(); await sleep(250); }
+      cell2 = (w.document.querySelector('#home-habits') || hb2).querySelector('[data-hb-cell="h1"][data-date="' + dayN(3) + '"]');
+    }
+    assert(cell2, 'dayN(3) 历史格应可见');
     assert(cell2.classList.contains('on') && !cell2.querySelector('.hb-n'), 'count→check 后数字应只显已打不显数字');
     cell2.click();
     assert(S.habitCountOf('h1', dayN(3)) === 0 && !(S.getDB().habits.log.h1 && S.getDB().habits.log.h1[dayN(3)]), 'check 态点击历史格应清除该日记录');

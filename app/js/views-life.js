@@ -6,6 +6,7 @@ window.LifeView = (function () {
   const UI = window.UI;
 
   const state = { filterCat: '', filterSub: '', filterStatus: '', filterTag: '', search: '', sort: { key: 'date', dir: -1 } };
+  // state=页面级筛选/搜索/排序记忆；sortLoaded 标记排序已从 listSort 惰性加载（resetState 清掉以便新账号重读）
 
   /* 账号切换重置（A3）：清筛选/搜索，排序记忆改从新账号 listSort 重读 */
   function resetState() {
@@ -16,6 +17,7 @@ window.LifeView = (function () {
   }
 
   function render(root) {
+    // 渲染管线：分类树后台刷新→筛选→排序→整区 innerHTML 重建→逐控件重绑；搜索框重绘后恢复焦点/光标（refreshSearch）
     // 分类树防过期（v1.2.16.v1）：先按内存渲染，后台刷新；分类有变再重绘一次
     S.refreshCategories().then(function (changed) {
       if (changed && root && root.isConnected !== false) render(root);
@@ -171,6 +173,7 @@ window.LifeView = (function () {
       });
     });
     root.querySelectorAll('[data-quick]').forEach(function (btn) {
+      // 乐观回滚：内存 appendUsageLog 先 +1，saveItem 失败则 removeUsageLogEntry 撤销——顺序勿反，撤销取的是 usageLog 末条
       btn.addEventListener('click', async function (e) {
         e.stopPropagation();
         const id = btn.getAttribute('data-quick');

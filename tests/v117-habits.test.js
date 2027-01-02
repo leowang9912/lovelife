@@ -198,8 +198,9 @@ async function main() {
     assert(S.habitLongestStreak('h2') === 2, 'h2 跨年连续应 2 天（自然日相邻、跨年不断），实为 ' + S.habitLongestStreak('h2'));
     // 当前连续：h1 今天已打 → 今天数起 1 天（前天有记录但昨天断开）
     assert(S.habitCurrentStreak('h1') === 1, 'h1 当前连续应 1 天（昨天没打），实为 ' + S.habitCurrentStreak('h1'));
-    // 今天没打不断签：h2 今天没打（最后一条 1/1）→ 0 天
-    assert(S.habitCurrentStreak('h2') === 0, 'h2 当前连续应 0 天，实为 ' + S.habitCurrentStreak('h2'));
+    // 今天没打不断签：h2 最后记录在 Y-01-01 跨年段——今天/昨天恰落在段上时连续=2，其余归 0
+    const h2near = (TODAY === Y + '-01-01' || TODAY === Y + '-01-02');
+    assert(S.habitCurrentStreak('h2') === (h2near ? 2 : 0), 'h2 当前连续应 ' + (h2near ? 2 : 0) + ' 天，实为 ' + S.habitCurrentStreak('h2'));
     // 构造"今天没打但昨天起连续 3 天"：从昨天往回数（今天不打不断签）
     await S.saveHabitDef({ id: 'h3', name: '喝水', color: '#a8e0e8' });
     await S.toggleHabit('h3', dayN(1));
@@ -351,11 +352,11 @@ async function main() {
     const elapsed = Math.round((new Date(Y, Number(TODAY.slice(5, 7)) - 1, Number(TODAY.slice(8, 10))) -
       new Date(Y, 0, 1)) / 86400000) + 1;
     assert(rects.length === elapsed, '今年热力格应只画到今天（未来日不画），实为 ' + rects.length + ' / ' + elapsed);
-    // 每月块内 7 列（周一~周日）：用 1 月的格子验证
+    // 每月块内至多 7 列（周一~周日）：连续日逐日占新列，列数=已画天数（封顶 7）——任意运行日稳定
     const jan = rects.filter(function (r) { return (r.getAttribute('data-hdate') || '').indexOf(Y + '-01-') === 0; });
     const jx = {};
     jan.forEach(function (r) { jx[r.getAttribute('x')] = 1; });
-    assert(Object.keys(jx).length === 7, '每月块应 7 列（周一~周日），实为 ' + Object.keys(jx).length);
+    assert(Object.keys(jx).length === Math.min(7, jan.length), '每月块列数应=已画天数（封顶 7 列），实为 ' + Object.keys(jx).length + ' / 已画 ' + jan.length);
     // 格尺寸约 11px（11 + 2px 间隙）
     assert(rects[0].getAttribute('width') === '11' && rects[0].getAttribute('height') === '11', '格应 11px');
     // 打过=习惯色、未打=浅灰 #f2f2f4
@@ -365,8 +366,9 @@ async function main() {
       assert(r.getAttribute('fill') === '#aecbfa', '打过格应为习惯色 #aecbfa，实为 ' + r.getAttribute('fill'));
       assert(/^\d{4}-\d{2}-\d{2}$/.test(r.getAttribute('data-hdate')), '格应带 YYYY-MM-DD 日期键');
     });
+    // 未打格应浅灰（年初仅画 1 格且恰已打时无未打格——规则对已有未打格生效）
     const offRects = rects.filter(function (r) { return r.getAttribute('data-on') === '0'; });
-    assert(offRects.length > 0 && offRects.every(function (r) { return r.getAttribute('fill') === '#f2f2f4'; }),
+    assert(offRects.every(function (r) { return r.getAttribute('fill') === '#f2f2f4'; }),
       '未打格应浅灰 #f2f2f4');
     // 月标签 12 个（1月~12月）
     const labels = Array.from(g1.querySelectorAll('text')).map(function (t) { return t.textContent; });

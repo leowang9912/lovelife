@@ -520,10 +520,10 @@ window.TimelineView = (function () {
   }
 
   function findBlock(id) {
-    return (S.timeline().blocks || []).filter(function (b) { return b.id === id; })[0] || null;
+    return (((S.timeline() || {}).blocks || [])).filter(function (b) { return b.id === id; })[0] || null;
   }
   function findPoint(id) {
-    return (S.timeline().points || []).filter(function (p) { return p.id === id; })[0] || null;
+    return (((S.timeline() || {}).points || [])).filter(function (p) { return p.id === id; })[0] || null;
   }
   /* 物化块 → 待办实例（gid 'todo:<defId>:<实例日>'；旧数据无前缀按块日期兜底） */
   function todoBlockInstance(b) {
@@ -589,6 +589,7 @@ window.TimelineView = (function () {
   }
 
   function toggleTodo(todoId, dateStr, el) {
+    // 点菱形=勾/取消勾：乐观改 DOM class，落库失败仅 toast 不回滚（下次重绘自然对齐）
     const done = S.todoStatus(todoId, dateStr);
     Promise.resolve(S.setTodoDone(todoId, dateStr, done ? '' : 'done')).then(function () {
       el.classList.toggle('done', !done);
@@ -607,14 +608,14 @@ window.TimelineView = (function () {
   }
   /* 两套类型（v1.2.01 拍板）：kind='block' 时间段 / 'point' 时间点；类型必选 */
   function typesOfKind(kind) {
-    return (S.timeline().types || []).filter(function (t) { return (t.kind || 'block') === kind; });
+    return (((S.timeline() || {}).types || [])).filter(function (t) { return (t.kind || 'block') === kind; });
   }
   function defaultTypeOf(kind) {
     const list = typesOfKind(kind);
     return list.length ? list[0].id : 'other';
   }
   function habitOfType(typeId) {
-    const t = (S.timeline().types || []).filter(function (x) { return x.id === typeId; })[0];
+    const t = (((S.timeline() || {}).types || [])).filter(function (x) { return x.id === typeId; })[0];
     return t ? (t.linkHabitId || '') : '';
   }
   function typeOptions(kind, sel) {
@@ -634,7 +635,7 @@ window.TimelineView = (function () {
       const h = findBlock(b.tailOf);
       if (h) { head = h; end = b.end; }
     }
-    const ownedTail = (S.timeline().blocks || []).filter(function (x) {
+    const ownedTail = (((S.timeline() || {}).blocks || [])).filter(function (x) {
       return x && x.tailOf && x.tailOf === head.id && x.id !== head.id;
     })[0];
     if (ownedTail) {
@@ -652,6 +653,7 @@ window.TimelineView = (function () {
   }
 
   function openBlockEditor(opts) {
+    // opts：{block}=编辑（先 resolveEditTarget 合并跨夜对/尾段）；{date,start,end,typeId,…}=新建预填。习惯 +1 联动在 storage 保存时计
     opts = opts || {};
     const tgt = resolveEditTarget(opts.block || null);
     const b = tgt.orig; // 表单/按钮基准：合并后的整块（独立段即本段）
@@ -872,7 +874,7 @@ window.TimelineView = (function () {
           const nm = w.querySelector('#tp-name');
           // 名称为空时随类型名走（默认同类型名）
           if (nm && !nm.value.trim()) {
-            const t = (S.timeline().types || []).filter(function (x) { return x.id === e.target.value; })[0];
+            const t = (((S.timeline() || {}).types || [])).filter(function (x) { return x.id === e.target.value; })[0];
             if (t) nm.placeholder = t.name;
           }
         });
@@ -892,7 +894,7 @@ window.TimelineView = (function () {
           const time = w.querySelector('#tp-time').value.trim();
           const typeId = w.querySelector('#tp-type').value;
           if (!typeId) { UI.toast('请先选择类型', 'error'); return; }
-          const t = (S.timeline().types || []).filter(function (x) { return x.id === typeId; })[0];
+          const t = (((S.timeline() || {}).types || [])).filter(function (x) { return x.id === typeId; })[0];
           const name = w.querySelector('#tp-name').value.trim() || (t ? t.name : '时间点');
           if (!date || !/^\d{1,2}:\d{2}$/.test(time)) {
             UI.toast('请填写日期与时刻', 'error');
@@ -1032,7 +1034,7 @@ window.TimelineView = (function () {
             '</div>';
         }
         function paint() {
-          const ts = S.timeline().types || [];
+          const ts = ((S.timeline() || {}).types || []);
           const blocks = ts.filter(function (t) { return (t.kind || 'block') === 'block'; });
           const points = ts.filter(function (t) { return t.kind === 'point'; });
           list.innerHTML =
@@ -1060,7 +1062,7 @@ window.TimelineView = (function () {
             const slot = row && row.querySelector('.tm-icon-slot');
             if (!slot) return;
             if (slot.innerHTML) { slot.innerHTML = ''; return; }
-            const t = (S.timeline().types || []).filter(function (x) { return x.id === row.getAttribute('data-tm-id'); })[0];
+            const t = (((S.timeline() || {}).types || [])).filter(function (x) { return x.id === row.getAttribute('data-tm-id'); })[0];
             slot.innerHTML = iconGridHTML(t ? t.icon : 'circle', 'row', row.getAttribute('data-tm-id'));
             return;
           }
@@ -1071,7 +1073,7 @@ window.TimelineView = (function () {
             const pick = cell.getAttribute('data-tm-icon');
             if (kind === 'row') {
               const row = cell.closest('[data-tm-id]');
-              const t = (S.timeline().types || []).filter(function (x) { return x.id === row.getAttribute('data-tm-id'); })[0];
+              const t = (((S.timeline() || {}).types || [])).filter(function (x) { return x.id === row.getAttribute('data-tm-id'); })[0];
               if (t) {
                 S.saveTimelineType({
                   id: t.id, name: (row.querySelector('.tm-name').value.trim() || t.name),
@@ -1090,7 +1092,7 @@ window.TimelineView = (function () {
         list.addEventListener('change', function (e) {
           const row = e.target.closest ? e.target.closest('[data-tm-id]') : null;
           if (!row) return;
-          const t = (S.timeline().types || []).filter(function (x) { return x.id === row.getAttribute('data-tm-id'); })[0];
+          const t = (((S.timeline() || {}).types || [])).filter(function (x) { return x.id === row.getAttribute('data-tm-id'); })[0];
           if (!t) return;
           S.saveTimelineType({
             id: t.id,

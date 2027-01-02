@@ -69,15 +69,18 @@ async function main() {
       id: 'g-prev', title: '上月目标', period: 'month', periodKey: U.shiftPeriodKey('month', monthKey(), -1),
       mode: 'percent', progress: 50, status: 'active'
     });
+    assert(!doc.querySelector('[data-plan-nav="0"]'), '本期不应显示「回到本期」（v1.3.1 试用修正）');
     doc.querySelector('[data-plan-nav="-1"]').click();
     await waitFor(function () {
       return doc.querySelector('.pl-card') && doc.querySelector('.pl-card').textContent.indexOf('上月目标') >= 0 ? true : null;
     }, { label: '上一期目标未显示' });
+    assert(doc.querySelector('[data-plan-nav="0"]'), '离开本期后应显示「回到本期」');
     doc.querySelector('[data-plan-nav="0"]').click();
     await waitFor(function () {
       return doc.getElementById('pl-add') ? true : null;
     }, { label: '未回本期' });
     assert(doc.body.textContent.indexOf('上月目标') < 0, '本期不应显示上期目标');
+    assert(!doc.querySelector('[data-plan-nav="0"]'), '回到本期后按钮应隐藏');
     console.log('PASS 2. ' + cur);
   }
 

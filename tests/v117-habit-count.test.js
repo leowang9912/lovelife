@@ -81,14 +81,19 @@ async function main() {
   assert(w.Storage.habitCountOf('h2', today4) === 0 && !cellH2.classList.contains('on'), '二值今日格再点应取消');
   console.log('PASS 4. 格心次数显示 + 二值习惯不受影响');
 
-  /* 5 历史格弹小编辑（计数型）：改次数保存落库（用当月过去日，月视图可见） */
-  await w.Storage.setHabitCount('h1', '2026-11-05', 3);
+  /* 5 历史格弹小编辑（计数型）：改次数保存落库（相对过去日，月视图可见） */
+  const histDate = (function () { const d = new Date(); d.setDate(d.getDate() - 3); return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate()); })();
+  await w.Storage.setHabitCount('h1', histDate, 3);
   w.App.go('home');
   await sleep(350);
-  // v1.2.3 默认周视图——本用例取当月过去日，切月后可见
+  // v1.2.3 默认周视图——本用例取过去日，切月后可见；月初跨月时回翻一月定位
   const segM = doc.querySelector('[data-hb-view="month"]');
   if (segM && !segM.classList.contains('on')) { segM.click(); await sleep(150); }
-  const cell = doc.querySelector('[data-hb-cell="h1"][data-date="2026-11-05"]');
+  let cell = doc.querySelector('[data-hb-cell="h1"][data-date="' + histDate + '"]');
+  if (!cell) {
+    const mv = doc.querySelector('[data-hb-mv="-1"]');
+    if (mv) { mv.click(); await sleep(250); cell = doc.querySelector('[data-hb-cell="h1"][data-date="' + histDate + '"]'); }
+  }
   assert(cell, '历史格存在');
   cell.click();
   await sleep(250);
@@ -98,7 +103,7 @@ async function main() {
   m.querySelector('#hd-n').value = '6';
   m.querySelector('[data-x="s"]').click();
   await sleep(350);
-  assert(w.Storage.habitCountOf('h1', '2026-11-05') === 6, '保存后次数应=6');
+  assert(w.Storage.habitCountOf('h1', histDate) === 6, '保存后次数应=6');
   console.log('PASS 5. 历史格小编辑（改次数落库）');
 
   /* 6 编辑器：类型/满色阈值/显示数字落库 */

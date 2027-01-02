@@ -39,9 +39,9 @@ os.makedirs(d, exist_ok=True)
 case(1, "_sanitize_plans：类型防御 + 已知键收口 + 枚举钳制")
 w = []
 out = serve._sanitize_plans(None, w)
-assert out == {"goals": [], "cats": []}, "None 应回空，实为 %r" % (out,)
+assert out == {"goals": [], "cats": [], "stages": []}, "None 应回空，实为 %r" % (out,)
 out = serve._sanitize_plans("bad", w)
-assert out == {"goals": [], "cats": []} and w, "非 dict 应回空并告警"
+assert out == {"goals": [], "cats": [], "stages": []} and w, "非 dict 应回空并告警"
 w2 = []
 g = {
     "id": "g1", "title": "读书", "note": "n", "period": "decade", "periodKey": "2026",
@@ -165,4 +165,63 @@ assert [c["id"] for c in cats] == ["c_work", "c_x"], "cats 应剔非 dict/无 id
 assert cats[0]["name"] == "工作" and cats[1]["name"] == "未命名", "cat name 应保留/兜底"
 ok(7)
 
-print("========== plans-domain：7 项全部通过 ==========")
+# ---------- 8) stages 观察视图服务端往返（v1.3.1：不被剥掉） ----------
+case(8, "stages 往返：已知键收口 + 不丢")
+h = H()
+h.body = json.dumps({"target": "plans", "acc": "me", "data": {
+    "goals": [{"id": "gy", "title": "年", "period": "year", "periodKey": "2026",
+               "mode": "manual", "progress": 0, "target": 24, "unit": "本", "current": 5,
+               "habitId": "", "deadline": "", "status": "active", "log": [
+                   {"t": "2026-05-02T10:00:00", "value": 5, "note": "n", "auto": False, "hidden": False, "d": "2026-05-02", "w": "quarter|2026-Q2"}],
+               "createdAt": 1, "updatedAt": 1}],
+    "stages": [
+        {"id": "s1", "goalId": "gy", "period": "quarter", "periodKey": "2026-Q2", "title": "Q2", "target": 6, "createdAt": 1, "updatedAt": 1, "junk": "x"},
+        {"id": "s2", "goalId": "", "period": "bad", "periodKey": "k"},
+        {"id": "s3", "goalId": "gy", "period": "month", "periodKey": "2026-05", "title": "", "target": "3"}
+    ]}}).encode("utf-8")
+r = serve.Handler._handle_save(h)
+assert r[0] == 200, "应成功: %r" % (r,)
+db = serve.load_db("me")
+plans = db.get("plans") or {}
+stages = plans.get("stages") or []
+assert len(stages) == 2, "无 goalId 的脏条目应剔除，实为 %r" % stages
+assert stages[0]["id"] == "s1" and stages[0]["target"] == 6 and "junk" not in stages[0], "已知键收口，实为 %r" % stages[0]
+assert stages[1]["period"] == "month" and stages[1]["target"] == 3, "period 钳制/数值化，实为 %r" % stages[1]
+assert plans["goals"][0]["log"][0]["d"] == "2026-05-02", "log.d 配对日期应保留"
+assert plans["goals"][0]["log"][0]["w"] == "quarter|2026-Q2", "log.w 归属窗标记应保留，实为 %r" % plans["goals"][0]["log"][0].get("w")
+ok(8)
+
+# ---------- 9) v1.3.2：parentStageId 嵌套 + items 逐项打卡清单往返 ----------
+case(9, "v1.3.2 往返：stages.parentStageId + goals.items 不丢（junk 收口/布尔化）")
+h = H()
+h.body = json.dumps({"target": "plans", "acc": "me", "data": {
+    "goals": [{"id": "gz", "title": "清单目标", "period": "year", "periodKey": "2027",
+               "mode": "checklist", "progress": 0, "target": 0, "unit": "", "current": 0,
+               "habitId": "", "deadline": "", "status": "active",
+               "log": [], "createdAt": 1, "updatedAt": 1,
+               "items": [
+                   {"id": "it1", "text": "读完第一章", "done": True, "junk": "x"},
+                   {"id": "it2", "text": "写读书笔记", "done": 1},
+                   {"id": "it3", "text": "   "},
+                   "bad"]}],
+    "stages": [
+        {"id": "sp", "goalId": "gz", "parentStageId": "", "period": "quarter", "periodKey": "2027-Q1", "title": "Q1", "target": 4},
+        {"id": "sc", "goalId": "gz", "parentStageId": "sp", "period": "month", "periodKey": "2027-01", "title": "1月", "target": 2},
+        {"id": "sx", "goalId": "gz", "parentStageId": "no-such-id", "period": "month", "periodKey": "2027-02", "title": "2月", "target": 2}
+    ]}}).encode("utf-8")
+r = serve.Handler._handle_save(h)
+assert r[0] == 200, "应成功: %r" % (r,)
+db = serve.load_db("me")
+plans = db.get("plans") or {}
+g = plans["goals"][0]
+assert g["mode"] == "checklist", "checklist 模式应保留"
+assert len(g["items"]) == 2, "空文本/非 dict 清单项应剔除，实为 %r" % g["items"]
+assert g["items"][0]["id"] == "it1" and g["items"][0]["done"] is True and "junk" not in g["items"][0], "items 已知键收口+布尔化"
+assert g["items"][1]["done"] is True, "done=1 应布尔化 True"
+st = plans["stages"]
+assert len(st) == 3, "stages 应 3 条"
+assert st[0]["parentStageId"] == "" and st[1]["parentStageId"] == "sp", "parentStageId 应保留"
+assert st[2]["parentStageId"] == "no-such-id", "指向缺失 id 的脏值照存字符串（归一不裁）"
+ok(9)
+
+print("========== plans-domain：9 项全部通过 ==========")

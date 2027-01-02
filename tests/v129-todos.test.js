@@ -30,7 +30,7 @@ async function main() {
     const S = w.Storage;
     const due = function (def, ds) { return S.todoDueOn(def, ds); };
     assert(due({ date: today, due: '21:00', repeat: 'none' }, today), 'none 当天应到期');
-    assert(!due({ date: today, due: '21:00', repeat: 'none' }, ymd(new Date(Y, M - 1, 1))), 'none 他日不应');
+    assert(!due({ date: today, due: '21:00', repeat: 'none' }, ymd(new Date(Y, M - 1, now.getDate() + 3))), 'none 他日不应');
     assert(due({ date: '2026-01-01', due: '09:00', repeat: 'daily' }, today), 'daily 每天应到期');
     assert(due({ date: '2026-01-01', due: '09:00', repeat: 'workday' }, today) === (now.getDay() >= 1 && now.getDay() <= 5), 'workday 周一~五');
     const dow = (now.getDay() + 6) % 7;

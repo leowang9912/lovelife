@@ -31,6 +31,9 @@ sys.excepthook = _fail_hook
 orig_root = serve.ROOT
 root = tempfile.mkdtemp()
 serve.ROOT = root
+# 铁律隔离：app-config.json 的 dataRoot 是绝对路径（D:\lovelife\data），
+# 只补 ROOT 不够——必须连 data_root 一起指向临时目录，防任何调用写穿真实存档
+serve.data_root = lambda: os.path.join(root, "data")
 
 # ---------- 1) 落盘标记四态：无 / 新鲜 / 过期 / 损坏 ----------
 case(1, "更新完成标记：无/新鲜/过期/损坏 四态正确")

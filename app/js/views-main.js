@@ -84,6 +84,7 @@ window.Views = (function () {
     return ranked.map(function (r) { return r.item; });
   }
   (function wrapSortItemsForCatTree() {
+    // 立即执行的补丁：UI.sortItems 的 'cat' 键分流到 sortByCatTree，其余键原样透传（数码/衣橱/生活三页共用）
     const origSortItems = UI.sortItems;
     UI.sortItems = function (list, key, dir, db) {
       if (key === 'cat') return sortByCatTree(list, dir, db);
@@ -92,6 +93,7 @@ window.Views = (function () {
   })();
 
   function items(root, kind) {
+    // 列表页主入口（数码/衣橱共用）：分类树后台刷新→筛选→排序→整区 innerHTML 重绘→逐控件重绑（与 LifeView.render 同构）
     // 分类树防过期（v1.2.16.v1）：先按内存渲染，后台刷新；分类有变再重绘一次（changed=false 即停）
     S.refreshCategories().then(function (changed) {
       if (changed && root && root.isConnected !== false) items(root, kind);
@@ -279,6 +281,7 @@ window.Views = (function () {
     S.refreshCategories().then(function () { openItemEditorNow(id, kind); });
   }
   function openItemEditorNow(id, kind) {
+    // 保存链：readItemForm→validateItem→uploader.finalize→saveItem；次数/手动穿着数改动折算成「修正」流水（总数=流水合计口径）
     const db = S.getDB();
     let item;
     if (id) {
@@ -434,6 +437,7 @@ window.Views = (function () {
   }
 
   function openItemDetail(id) {
+    // 详情=成本明细+使用流水+关联账单；流水增删带失败回滚（append/remove 对称）。注意 row() 不转义（见定义处注）
     const db = S.getDB();
     const raw = db.items.find(function (i) { return i.id === id; });
     if (!raw) return;
@@ -556,14 +560,26 @@ window.Views = (function () {
         const plus = wrap.querySelector('#btn-use-plus');
         if (plus) plus.addEventListener('click', async function () {
           M.appendUsageLog(raw, 1, 'manual', '手动记录');
-          await S.saveItem(raw);
+          try {
+            await S.saveItem(raw);
+          } catch (err) {
+            M.removeUsageLogEntry(raw, (raw.usageLog[raw.usageLog.length - 1] || {}).id); // 失败回滚（对齐列表页 quickAdd，防内存残留流水）
+            UI.toast('保存失败，已还原', 'error');
+            return;
+          }
           UI.toast('使用 +1', 'success');
           close(); openItemDetail(id); window.App.refresh();
         });
         const wplus = wrap.querySelector('#btn-wear-plus');
         if (wplus) wplus.addEventListener('click', async function () {
           M.appendUsageLog(raw, 1, 'manual', '手动记录');
-          await S.saveItem(raw);
+          try {
+            await S.saveItem(raw);
+          } catch (err) {
+            M.removeUsageLogEntry(raw, (raw.usageLog[raw.usageLog.length - 1] || {}).id); // 失败回滚（同上）
+            UI.toast('保存失败，已还原', 'error');
+            return;
+          }
           UI.toast('穿着 +1', 'success');
           close(); openItemDetail(id); window.App.refresh();
         });
@@ -624,6 +640,7 @@ window.Views = (function () {
   }
 
   function row(k, v) { return '<div class="kv-row"><span>' + k + '</span><strong>' + v + '</strong></div>'; }
+  // row 不转义 k/v：值须调用方自证安全（formatMoney/数字/已转义文本）；要放用户文本用 kv()（走 escapeHtml）
   function kv(k, v) {
     if (v === undefined || v === null || v === '') return '';
     return '<div class="kv-row"><span>' + k + '</span><strong>' + U.escapeHtml(String(v)) + '</strong></div>';
@@ -1185,7 +1202,7 @@ window.Views = (function () {
             const lk = looks[Number(b.getAttribute('data-look'))];
             if (!lk) return;
             const cur = cosPick.getSelected();
-            lk.itemIds.forEach(function (id) { if (cur.indexOf(id) < 0) cur.push(id); });
+            (lk.itemIds || []).forEach(function (id) { if (cur.indexOf(id) < 0) cur.push(id); });
             cosPick.setSelected(cur);
             b.classList.add('on');
             UI.toast('已套用妆容：' + lk.name, 'success');

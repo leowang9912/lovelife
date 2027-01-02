@@ -10,6 +10,7 @@ window.TicketsView = (function () {
   const S = window.Storage, U = window.Utils, UI = window.UI;
 
   function esc(t) { return U.escapeHtml(t == null ? '' : t); }
+  // esc=本文件统一转义口：票面/详情/表单任何用户可控文本入 HTML 前都过它（与 Utils.escapeHtml 同实现）
   function resetState() { /* 无会话态 */ }
 
   /* ---------- 类型 ---------- */
@@ -100,6 +101,7 @@ window.TicketsView = (function () {
     if (!a || !b || b <= a) return 0;
     return Math.round((new Date(b + 'T00:00:00') - new Date(a + 'T00:00:00')) / 86400000);
   }
+  // 按日历日差（T00:00 对齐后相减）：跨天标记 +N天 的唯一来源
   function plusDays(t) {
     const n = dayDelta(t.date, t.arriveDate);
     return n > 0 ? '<span class="tk-plusday">+' + n + '天</span>' : '';
@@ -293,7 +295,7 @@ window.TicketsView = (function () {
 
   /* ---------- 详情（大票面 + 操作） ---------- */
   function openDetail(id) {
-    const t = (S.tickets().items || []).filter(function (x) { return x.id === id; })[0];
+    const t = ((S.tickets() || {}).items || []).filter(function (x) { return x.id === id; })[0];
     if (!t) return;
     const ty = typeOf(t.type);
     const ext = formFieldsOf(t.type).filter(function (f) { return TOP_FIELDS.indexOf(f[0]) < 0; });
@@ -373,6 +375,8 @@ window.TicketsView = (function () {
 
   /* ---------- 编辑（基础 + 类型专属 + 图片） ---------- */
   function openEditor(t, preset) {
+    // 新建/编辑双态入口：t 空=新建（preset 预填类型/购买日期，「保存并再录」续录链也走这）；t 有=编辑。
+    // 保存统一收口 doSaveRec：校验→图片 finalize→saveTicket（账单/行程联动在 storage 侧触发）
     const isNew = !t;
     t = t || {
       id: U.uid(), type: (preset && preset.type) || 'train', name: '', date: U.todayStr(), arriveDate: '', time: '09:00', endTime: '',
@@ -608,7 +612,7 @@ window.TicketsView = (function () {
           UI.confirmDialog('删除类型', '删除该类型？使用它的票据归入「其他」').then(function (ok) {
             if (!ok) return;
             const id = del.getAttribute('data-tt-del');
-            const tk = S.tickets();
+            const tk = S.tickets() || {};
             tk.types = tk.types.filter(function (x) { return x.id !== id; });
             tk.items.forEach(function (x) { if (x.type === id) x.type = 'other'; });
             S.saveTickets().then(function () {
@@ -620,7 +624,7 @@ window.TicketsView = (function () {
         list.addEventListener('change', function (e) {
           const row = e.target.closest ? e.target.closest('[data-tt-id]') : null;
           if (!row) return;
-          const tk = S.tickets();
+          const tk = S.tickets() || {};
           const t = (tk.types || []).filter(function (x) { return x.id === row.getAttribute('data-tt-id'); })[0];
           if (!t) return;
           t.name = row.querySelector('.tm-name').value.trim() || t.name;
@@ -628,7 +632,7 @@ window.TicketsView = (function () {
         });
         // 恢复预设（v1.2.9）：旧账号类型表缺新预设（如景点门票）、或误删内置票种时一键找回
         w.querySelector('[data-x=restore]').addEventListener('click', function () {
-          const tk = S.tickets();
+          const tk = S.tickets() || {};
           tk.types = tk.types || [];
           const have = {};
           tk.types.forEach(function (t) { if (t) have[t.id] = 1; });
@@ -643,7 +647,7 @@ window.TicketsView = (function () {
         w.querySelector('[data-x=add]').addEventListener('click', function () {
           const name = w.querySelector('#tt-new-name').value.trim();
           if (!name) { UI.toast('请填写类型名', 'error'); return; }
-          const tk = S.tickets();
+          const tk = S.tickets() || {};
           tk.types.push({ id: U.uid(), name: name, icon: 'ticket', cat: 'w_other_exp' });
           S.saveTickets().then(function () {
             w.querySelector('#tt-new-name').value = '';

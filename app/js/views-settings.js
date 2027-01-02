@@ -301,6 +301,7 @@ window.SettingsView = (function () {
 
   /* ---------- 事件绑定 ---------- */
   function bind(root, db, accounts, cur) {
+    // 事件绑定总入口：render 每次重建 DOM 后整体重绑；db 为当前内存库引用，切账号后必须 App.refresh() 到这里重拿
     // 分标签切换（只换显隐，各组既有绑定不受影响）
     root.querySelectorAll('[data-stab-btn]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -331,12 +332,15 @@ window.SettingsView = (function () {
       const mm = root.querySelector('#ver-mismatch');
       const vers = [v.version, exe, fe].filter(Boolean);
       const mismatch = vers.length >= 2 && vers.some(function (x) { return x !== vers[0]; });
+        // 判定口径：三串全等=更新完整落地；任一不等（且至少两串非空）→ 横幅告警。
+        // 改版本要三处同步 bump：version.json / serve.py 的 SERVER_BUILD / app.js 的 FRONTEND_VERSION（格式须一致）
       if (mm && mismatch) {
         mm.innerHTML = '<div class="update-warn" style="margin:8px 0">' + UI.icon('triangle-alert', 14) + ' <strong>版本组件不一致</strong>（清单 v' +
           U.escapeHtml(v.version || '—') + ' / 程序 v' + U.escapeHtml(exe || '—') + ' / 前端 v' + U.escapeHtml(fe || '—') +
           '）：上次更新未完整落地，界面功能可能异常（如栏目排序失效）。请下载最新 zip 解压覆盖整个安装目录（data 文件夹会保留），重启即可修复。</div>';
       }
     }).catch(function () {});
+    // /api/version 失败静默（catch 空）：版本横幅只是提示，不阻塞设置页其余功能
 
     /* 账号 */
     root.querySelectorAll('[data-switch]').forEach(function (b) {
@@ -350,6 +354,7 @@ window.SettingsView = (function () {
       b.addEventListener('click', function () {
         const id = b.getAttribute('data-rename');
         const a = accounts.find(function (x) { return x.id === id; });
+        if (!a) return; // DOM 与列表不同步防炸
         UI.modal({
           title: '编辑账号', width: 560,
           bodyHTML: '<div class="form-grid">' +
@@ -498,6 +503,7 @@ window.SettingsView = (function () {
     // 账单导入/导出（钱袋入口统一收在设置）
     const billIO = root.querySelector('#s-bill-io');
     if (billIO && window.WalletView) window.WalletView.mountImportUI(billIO);
+    // 账单导入/导出 UI 由 WalletView.mountImportUI 提供（入口收在设置页，钱袋页不再重复挂）
     // 记账分类预算：只写 walletCats，与「预算与成本」的保存按钮互不覆盖
     root.querySelector('#btn-save-wcat-budget').addEventListener('click', async function () {
       const walletCats = {};
@@ -675,9 +681,10 @@ window.SettingsView = (function () {
 
     /* 软件 */
     root.querySelector('#btn-check-update').addEventListener('click', async function () {
+      // 非静默检测（check(false)）：失败 toast + 页面横幅明示「不代表没有新版」；有新版再弹 showUpdateDialog 进入一键更新流
       const btn = root.querySelector('#btn-check-update');
       btn.disabled = true; btn.innerHTML = UI.icon('refresh-cw', 14) + ' 检查中…';
-      const info = await window.Updater.check(false);
+      const info = window.Updater ? await window.Updater.check(false) : null;
       btn.disabled = false; btn.innerHTML = UI.icon('refresh-cw', 14) + ' 检查更新';
       const out = root.querySelector('#update-info');
       if (!info || !info.ok) {

@@ -30,3 +30,6 @@ Desktop.ini
 *.log
 _research/
 node_modules/
+
+# ===== 发布令牌（用后即删，永不上传） =====
+token.txt

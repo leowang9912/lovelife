@@ -5,7 +5,8 @@ window.App = (function () {
 
   /* 前端资源版本：与 version.json 的程序版本分开校验。
      两者不一致 = 更新只换了一半（如 exe 新但 app/ 旧），设置页会提示手动覆盖。 */
-  const FRONTEND_VERSION = "1.3.0";
+  const FRONTEND_VERSION = "1.3.2";
+  // 发版时此常量须与 version.json 同步 bump；设置页按「清单/程序/前端」三串相等判定更新是否完整落地
 
   let current = 'home'; // 默认首屏=我的主页（v1.1.2）
   let booted = false;
@@ -187,6 +188,8 @@ window.App = (function () {
 
   /* ---------- 主界面 ---------- */
   function render() {
+    // 渲染管线：每次整壳重建（侧栏+主区），再按 current 分发到各 View.render(main)、逐控件重绑。
+    // 改它要注意：新增 document 级监听须学 docClickBound 只绑一次，否则每次 render 泄漏一个；弹窗挂 body 不受重渲染影响
     const app = document.getElementById('app');
     if (!S.getDB()) {
       showAccountPicker();
@@ -237,6 +240,7 @@ window.App = (function () {
     });
 
     const main = document.getElementById('main-content');
+      // 路由分发表：current → 各视图入口。新增模块要在 NAV + 此处 + resetModuleStates 三处登记
     if (current === 'home') window.HomeView.render(main);
     else if (current === 'plan') window.PlanView.render(main);
     else if (current === 'timeline') window.TimelineView.render(main);
@@ -312,6 +316,7 @@ window.App = (function () {
     });
 
     function doSearch() {
+      // 全库线性扫描七域（物品/穿搭/美食/账单/票据/待办/倒计时）→ 最多展示 12 条；展示文本统一 escapeHtml 后再入 innerHTML
       const q = input.value.trim().toLowerCase();
       if (!q) { box.classList.remove('show'); box.innerHTML = ''; return; }
       const db = S.getDB();
@@ -427,6 +432,7 @@ window.App = (function () {
   }
 
   function goPage(id) {
+    // 与 go() 同实现（搜索命中用的内部入口名）；改路由语义时两处一起动
     current = id;
     render();
   }
@@ -458,6 +464,7 @@ window.App = (function () {
   }
 
   async function init() {
+    // 启动链：loadSession → 升级成功 toast → splash 700ms → 记住账号自动进入/账号选择 → 3 秒后静默检查更新
     try {
       await boot();
       checkUpgradeToast();
@@ -501,6 +508,7 @@ window.App = (function () {
   }
 
   document.addEventListener('DOMContentLoaded', function () {
+    // 全局一次性初始化集中地：Ctrl+K / 日期控件兜底重扫 / 待办提醒轮询 / 关窗信标 / 窗口尺寸记忆
     init();
     document.addEventListener('keydown', function (e) {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {

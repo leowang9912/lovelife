@@ -32,6 +32,8 @@ window.UI = (function () {
   const modalStack = [];
 
   function modal(opts) {
+    // 契约：onMount(wrap, close) 供调用方绑事件；返回 {close, el}，wrap.__modalClose 供 askLeaveModals 批量收口。
+    // bodyHTML/footerHTML/headExtra 原样拼入——用户可控文本必须调用方自行 escapeHtml
     const wrap = document.createElement('div');
     wrap.className = 'modal-mask';
     wrap.innerHTML =
@@ -163,6 +165,7 @@ window.UI = (function () {
   /* 保存按钮 loading 挂点（丙4）：保存中加 .is-loading + 文案「保存中…」，完成/失败还原。
      样式（透明度/spinner）由 app\css 定义，这里只接线状态。 */
   function loadingBtn(btn, on) {
+    // 用 innerHTML 快照存 data-label 还原（带 icon 的按钮可完整还原）；同一按钮并发两次 loading 会互相覆盖，调用方须防连点
     if (!btn) return;
     if (on) {
       if (!btn.hasAttribute('data-label')) btn.setAttribute('data-label', btn.innerHTML);
@@ -240,6 +243,8 @@ window.UI = (function () {
   let dpPop = null;    // 当前月历弹层（全局单例）
   let dpInput = null;  // 弹层锚定的日期输入
   let dpViewY = 0, dpViewM = 0; // 当前浏览月（0-11）
+  // dp 状态机：dpPop/dpInput 为全局单例（同一时刻至多一个月历弹层）；dpViewY/M=浏览月；
+  // dpOpen 前必经 dpClose 清监听，弹层生命周期与锚定输入的 isConnected 联动（dpOnAnchorMove）
 
   /* 'YYYY-MM-DD' → {y,m,d}（真实日历日校验）；非法/空返回 null */
   function dpParse(v) {
@@ -855,6 +860,8 @@ window.UI = (function () {
 
   /* ---------- 图片上传区（上传前裁切） ---------- */
   function imageUploader(container, options) {
+    // 上传前裁切管线：files→逐张 cropImage（batch.allOrigin 后改走 useOriginFile）→pendingBlobs；
+    // finalize() 落盘上传返回路径数组——取消计 skipped、坏文件计 invalid，两张提示分开（甲2-①）
     options = options || {};
     let paths = (options.paths || []).slice();
     let pendingBlobs = [];
@@ -1238,7 +1245,7 @@ window.UI = (function () {
       '<input type="date" name="purchaseDate" value="' + U.escapeHtml(item.purchaseDate || '') + '"></label>' +
       '<label><span class="f-label">' + lab(req, 'purchasePrice', '购入金额') + '</span>' +
       '<input type="number" step="0.01" name="purchasePrice" value="' +
-      (item.purchasePrice !== null && item.purchasePrice !== undefined ? item.purchasePrice : '') + '"></label>' +
+      (item.purchasePrice !== null && item.purchasePrice !== undefined ? U.escapeHtml(String(item.purchasePrice)) : '') + '"></label>' +
       '<label><span class="f-label">购入渠道</span><input name="channel" value="' + U.escapeHtml(item.channel || '') + '" placeholder="京东/闲鱼/线下…"></label>' +
       '<label><span class="f-label">存放位置</span><input name="storageLocation" value="' + U.escapeHtml(item.storageLocation || '') + '" placeholder="如：书房抽屉2"></label>' +
       '<label><span class="f-label">状态</span><select name="status" id="f-status">' +
@@ -1281,16 +1288,16 @@ window.UI = (function () {
         '<label><span class="f-label">成色</span><select name="condition">' + enumSel(db.categories.condition, item.condition) + '</select></label>' +
         '<label><span class="f-label">保修截止</span><input type="date" name="warrantyEnd" value="' + U.escapeHtml(item.warrantyEnd || '') + '"></label>' +
         '<label><span class="f-label">固件版本</span><input name="firmware" value="' + U.escapeHtml(item.firmware || '') + '"></label>' +
-        '<label><span class="f-label">电池健康度 %</span><input type="number" min="0" max="100" name="batteryHealth" value="' + (item.batteryHealth !== null && item.batteryHealth !== undefined ? item.batteryHealth : '') + '"></label>' +
+        '<label><span class="f-label">电池健康度 %</span><input type="number" min="0" max="100" name="batteryHealth" value="' + U.escapeHtml(String(item.batteryHealth !== null && item.batteryHealth !== undefined ? item.batteryHealth : '')) + '"></label>' +
         '<label><span class="f-label">所属主机</span><select name="parentItemId">' + deviceOpts + '</select>' +
         '<span class="muted small">挂到主机名下：本机价格将计入该主机的总投入（配件挂靠 TCO）</span></label>' +
-        '<label><span class="f-label">预估寿命（年）</span><input type="number" step="0.5" name="estimatedLifeYears" value="' + (item.estimatedLifeYears || '') + '"></label>' +
-        '<label><span class="f-label">预估二手价</span><input type="number" step="0.01" name="estimatedResalePrice" value="' + (item.estimatedResalePrice || '') + '"></label>' +
+        '<label><span class="f-label">预估寿命（年）</span><input type="number" step="0.5" name="estimatedLifeYears" value="' + U.escapeHtml(String(item.estimatedLifeYears || '')) + '"></label>' +
+        '<label><span class="f-label">预估二手价</span><input type="number" step="0.01" name="estimatedResalePrice" value="' + U.escapeHtml(String(item.estimatedResalePrice || '')) + '"></label>' +
         '<label class="game-only"><span class="f-label">游玩状态</span><select name="gameStatus">' +
         [['unopened', '未开坑'], ['playing', '在玩'], ['finished', '已通关'], ['dropped', '弃坑']].map(function (s) {
           return '<option value="' + s[0] + '"' + ((item.gameStatus || 'unopened') === s[0] ? ' selected' : '') + '>' + s[1] + '</option>';
         }).join('') + '</select></label>' +
-        '<label class="game-only"><span class="f-label">游玩时长（小时）</span><input type="number" step="0.1" name="playHours" value="' + (item.playHours || '') + '"></label>' +
+        '<label class="game-only"><span class="f-label">游玩时长（小时）</span><input type="number" step="0.1" name="playHours" value="' + U.escapeHtml(String(item.playHours || '')) + '"></label>' +
         '</div></div>';
     }
 
@@ -1303,7 +1310,7 @@ window.UI = (function () {
         '<label><span class="f-label">款式类型</span><input name="styleType" value="' + U.escapeHtml(item.styleType || '') + '" placeholder="修身/宽松/工装…"></label>' +
         '<label><span class="f-label">清洗方式</span><select name="washMethod">' + enumSel(db.categories.washMethod, item.washMethod) + '</select></label>' +
         '<label><span class="f-label">上次清洗日期</span><input type="date" name="lastCleanedDate" value="' + U.escapeHtml(item.lastCleanedDate || '') + '"></label>' +
-        '<label><span class="f-label">手动穿着次数</span><input type="number" name="manualWearCount" value="' + (item.manualWearCount || 0) + '"></label>' +
+        '<label><span class="f-label">手动穿着次数</span><input type="number" name="manualWearCount" value="' + U.escapeHtml(String(item.manualWearCount || 0)) + '"></label>' +
         '<div class="f-full"><div class="chip-row">' +
         '<label class="chip-check"><input type="checkbox" name="wrinkleProne"' + (item.wrinkleProne ? ' checked' : '') + '><span>易皱</span></label>' +
         '<label class="chip-check"><input type="checkbox" name="valuable"' + (item.valuable ? ' checked' : '') + '><span>贵重</span></label>' +
@@ -1338,7 +1345,7 @@ window.UI = (function () {
         ['', '是', '否', '不确定'].map(function (v) {
           return '<option value="' + v + '"' + (item.allergenic === v ? ' selected' : '') + '>' + (v || '（不指定）') + '</option>';
         }).join('') + '</select></label>' +
-        '<label><span class="f-label">使用次数</span><input type="number" name="useCount" value="' + (item.useCount || 0) + '"></label>' +
+        '<label><span class="f-label">使用次数</span><input type="number" name="useCount" value="' + U.escapeHtml(String(item.useCount || 0)) + '"></label>' +
         '<div class="f-full"><span class="f-label">肤质适配</span><div class="chip-row">' +
         chips('skinType', db.categories.skinType, item.skinType) + '</div></div>' +
         '<div class="f-full"><div class="chip-row">' +
@@ -1732,7 +1739,7 @@ window.UI = (function () {
       badges += '<span class="badge badge-status st-' + item.status + '">' + ST_LABEL[item.status] + '</span>';
     }
     if (item.kind === 'game' && item.gameStatus) {
-      badges += '<span class="badge badge-game">' + { unopened: '未开坑', playing: '在玩', finished: '通关', dropped: '弃坑' }[item.gameStatus] + '</span>';
+      badges += '<span class="badge badge-game">' + ({ unopened: '未开坑', playing: '在玩', finished: '通关', dropped: '弃坑' }[item.gameStatus] || '—') + '</span>';
     }
     if (item.kind === 'clothing') badges += '<span class="badge badge-wear">穿 ' + item.wearCount + ' 次</span>';
     if (item.kind === 'life') badges += '<span class="badge badge-wear">用 ' + (item.useCount || 0) + ' 次</span>';

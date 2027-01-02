@@ -1,6 +1,6 @@
 /* v120-datepicker.test.js — 日期三段式控件 v1.2.6 专项锁（拍板 10，替代 v1.2.1 文本框锁）：
    ① 全局转换：input[type=date] → hidden 值载体 + 年｜月｜日三段（一个框内分段，点击框弹月历，幂等标记）
-   ② 段输入聚合：三段全填→YYYY-MM-DD（自动跳段/↑↓微调/方向键）；不完整/非法还原+轻提示；全空=清空
+   ② 段输入聚合：三段全填→YYYY-MM-DD（自动跳段/方向键跳框不微调——v1.2.16.v1 拍板）；不完整/非法还原+轻提示；全空=清空
    ③ 月历保留：点击框弹层、年份快改、今天/清空/选日期、Esc 只关弹层、多实例锚定、闰年、落库 */
 const { makeWindow, waitMain, sleep, waitFor, lastModal, waitNoModal, assert } = require('./helpers/harness');
 
@@ -60,6 +60,9 @@ async function main() {
   cur = '2. 年份快改：点年份→键入 2024 回车→跳 2024 年月视图；非法年份丢弃不跳';
   let pop = openPop(w, pd);
   assert(pop, '点击框应弹出月历');
+  // 年份快改保留月份——月份取弹层当前月（夹具不写死 11 月，任意运行日稳定）
+  const mKeep = Number((pop.querySelector('.dp-title').textContent.match(/年\s*(\d{1,2})\s*月/) || [0, 1])[1]);
+  const pad2 = function (n) { return String(n).padStart(2, '0'); };
   const yearBtn = pop.querySelector('[data-dp-year]');
   assert(yearBtn, '头部应有可点年份按钮');
   yearBtn.click();
@@ -70,16 +73,17 @@ async function main() {
   pressEnter(w, yin);
   assert(popOf(doc) === pop, '回车改年不应关弹层');
   assert(pop.querySelector('.dp-title').textContent.indexOf('2024') >= 0, '标题应跳到 2024 年');
-  assert(pop.querySelector('[data-dp-date^="2024-11-"]'), '月格应渲染 2024 年日期');
+  assert(pop.querySelector('[data-dp-date^="2024-' + pad2(mKeep) + '-"]'), '月格应渲染 2024 年日期');
   // 非法年份：丢弃输入，停留原视图
   pop.querySelector('[data-dp-year]').click();
   const yin2 = pop.querySelector('.dp-year-in');
   yin2.value = '99';
   pressEnter(w, yin2);
   assert(pop.querySelector('.dp-title').textContent.indexOf('2024') >= 0, '非法年份应停留 2024 视图');
-  // 翻月导航仍正常（月份保留 11 月，+1 到 12 月）
+  // 翻月导航仍正常（月份保留 mKeep，+1 顺延；12 月则进 2025 年 1 月）
   pop.querySelector('[data-dp-nav="1"]').click();
-  assert(pop.querySelector('.dp-title').textContent.indexOf('2024 年 12 月') >= 0, '翻月应到 2024 年 12 月');
+  const navY = (mKeep === 12 ? 2025 : 2024), navM = (mKeep === 12 ? 1 : mKeep + 1);
+  assert(pop.querySelector('.dp-title').textContent.indexOf(navY + ' 年 ' + navM + ' 月') >= 0, '翻月应到 ' + navY + ' 年 ' + navM + ' 月');
   pop.querySelector('[data-dp-close]').click();
   assert(!popOf(doc), '关闭按钮应收弹层');
   console.log('PASS ' + cur);
@@ -104,9 +108,9 @@ async function main() {
   s[0].value = '2026';
   s[0].dispatchEvent(new w.Event('input', { bubbles: true }));
   assert(doc.activeElement === s[1], '年满 4 位应自动跳月段');
-  // ↑↓ 微调
+  // ↑↓ 微调已按用户拍板移除（v1.2.16.v1 二稿：弹窗内方向键=框间跳转）——与 v137/v141 同口径
   s[1].dispatchEvent(new w.KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true, cancelable: true }));
-  assert(s[1].value === '12', '月段 ↑ 应 +1: ' + s[1].value);
+  assert(s[1].value === '11', '月段 ↑ 不应微调（应保持 11），实为 ' + s[1].value);
   pd.removeEventListener('input', onIn);
   pd.removeEventListener('change', onCh);
   console.log('PASS ' + cur);
@@ -167,14 +171,15 @@ async function main() {
   assert(pop.querySelector('.dp-title').textContent.indexOf(now.getFullYear() + ' 年 ' + (now.getMonth() + 1)) >= 0,
     '今天按钮应跳回今天所在月');
   assert(pd.value === '', '今天按钮不应改值');
-  // 选日期：写值 + 事件 + 关弹层 + 回填三段
+  // 选日期：写值 + 事件 + 关弹层 + 回填三段（格子取弹层当前月 5 号，任意运行日稳定）
   let picked = [];
   pd.addEventListener('input', function () { picked.push('i'); });
   pd.addEventListener('change', function () { picked.push('c'); });
-  pop.querySelector('[data-dp-date="2026-11-05"]').click();
-  assert(pd.value === '2026-11-05', '点月格应写入 YYYY-MM-DD，实为 ' + pd.value);
+  const pickKey = now.getFullYear() + '-' + String(now.getMonth() + 1).padStart(2, '0') + '-05';
+  pop.querySelector('[data-dp-date="' + pickKey + '"]').click();
+  assert(pd.value === pickKey, '点月格应写入 YYYY-MM-DD，实为 ' + pd.value);
   assert(picked.join('') === 'ic', '选日期应触发 input+change');
-  assert(segs(pd)[0].value === '2026' && segs(pd)[1].value === '11' && segs(pd)[2].value === '05', '选日期应回填三段');
+  assert(segs(pd)[0].value === String(now.getFullYear()) && segs(pd)[1].value === String(now.getMonth() + 1).padStart(2, '0') && segs(pd)[2].value === '05', '选日期应回填三段');
   assert(!popOf(doc), '选日期后应关弹层');
   console.log('PASS ' + cur);
 

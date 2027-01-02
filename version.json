@@ -1,14 +1,15 @@
 {
-  "version": "1.3.0",
+  "version": "1.3.2",
   "minSchema": 3,
-  "publishedAt": "2026-12-30",
+  "publishedAt": "2027-01-02",
   "repo": "leowang9912/lovelife",
   "changelog": [
-    "人生计划（新板块）：年/季/月/周/日目标、阶段拆分自动嵌套、进度轨迹、类别分组管理",
-    "打卡联动：习惯打卡自动记轨迹、达标自动完成、撤销自动回退；年→季→月全链同步",
-    "卡片 UI：主动按键右上角悬停显现、类别分组、进度环超 100% 如实显示、详情弹窗",
-    "吸顶封缝：页头全实底 + 导航条贴紧，下翻不再漏内容（计划/票据/衣橱/生活统一生效）",
-    "时间可编辑补录、轨迹只记增量可隐藏/删除、类别排序、全中文化标签"
+    "阶段嵌套拆分：年→季→月→周逐级收纳，母卡只显顶层、子阶段收进阶段卡，拆月自动归季",
+    "子阶段管理：移除级联删（提示数量）、一键取消本阶段拆分、旧父子迁移/挂接保留层级",
+    "逐项打卡（新进度方式）：清单项卡片外显、点击勾选、完成划掉、全勾自动完成可回退",
+    "打卡单位自定义：打卡计数单位不再写死「次」，卡片/详情/弹窗全链跟随",
+    "P0 修复：保存不丢阶段（落盘载荷补 stages——刷新即丢阶段的根源）",
+    "试用与审查修正：清单目标不参与挂接、进度方式互转不丢清单、更新识别更稳、金额/转义防护加固"
   ],
   "updateManifest": [
     "https://raw.githubusercontent.com/leowang9912/lovelife/main/version.json",
@@ -16,6 +17,7 @@
     "https://mirror.ghproxy.com/https://raw.githubusercontent.com/leowang9912/lovelife/main/version.json"
   ],
   "assets": {
-    "win64": "https://github.com/leowang9912/lovelife/releases/download/v1.3.0/lovelife-v1.3.0-win64.zip"
-  }
+    "win64": "https://github.com/leowang9912/lovelife/releases/download/v1.3.2/lovelife-v1.3.2-win64.zip"
+  },
+  "versionCode": 10302
 }

@@ -40,13 +40,17 @@ async function main() {
   assert(/width:\s*\d+px/.test(rcard), 'rec-card 缺固定宽度保底');
   console.log('PASS 1. 窄窗排布：推荐卡保底宽度横滚不变形');
 
-  /* 2 周期倒计时：每年重复按下一周年计算剩余 */
+  /* 2 周期倒计时：每年重复按下一周年计算剩余（相对日期夹具，任意运行日稳定） */
+  const now = new Date();
+  const p2 = function (n) { return String(n).padStart(2, '0'); };
+  const inDays = function (n) { const d = new Date(now.getFullYear(), now.getMonth(), now.getDate() + n); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); };
+  const yearlyBase = String(now.getFullYear() - 25) + inDays(30).slice(4); // 基年久远，MM-DD=30 天后 → 下一周年恒 30 天
   const w = makeWindow({
     data: {
       settings: {
         countdowns: [
-          { id: 'c1', name: '生日', date: '2000-12-25', repeat: 'year' },   // 今年未过→12-25
-          { id: 'c2', name: '考试', date: '2026-12-01', repeat: '' }         // 一次性
+          { id: 'c1', name: '生日', date: yearlyBase, repeat: 'year' },
+          { id: 'c2', name: '考试', date: inDays(3), repeat: '' }           // 一次性，恒比生日近
         ]
       }
     }
@@ -59,8 +63,8 @@ async function main() {
   assert(cards.length === 2, '倒计时卡应 2 张，实际 ' + cards.length);
   const yearlyCard = cards.find(function (c) { return c.textContent.indexOf('生日') >= 0; });
   assert(yearlyCard && yearlyCard.textContent.indexOf('每年') >= 0, '周期倒计时应带「每年」标签');
-  assert(yearlyCard.textContent.indexOf('2000') < 0, '周期卡不应显示原始年份');
-  // hero 简报取最近一个（考试 12-01 近于生日 12-25）
+  assert(yearlyCard.textContent.indexOf(yearlyBase.slice(0, 4)) < 0, '周期卡不应显示原始年份');
+  // hero 简报取最近一个（考试 3 天后恒近于生日 30 天后）
   const brief = doc.querySelector('.home-cd-brief');
   assert(brief && brief.textContent.indexOf('考试') >= 0, '日期行应显示最近的倒计时（考试），实际 ' + (brief && brief.textContent));
   console.log('PASS 2. 周期倒计时（每年标签/按周年算/日期行取最近）');

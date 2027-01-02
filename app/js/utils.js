@@ -4,6 +4,7 @@ window.Utils = (function () {
     return 'id-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 9);
   }
 
+  /* 'YYYY-MM-DD' 本地日期串（本地年月日直拼，非 UTC）——全站日期键/周期键的基准口径 */
   function todayStr(d) {
     const dt = d || new Date();
     const y = dt.getFullYear();
@@ -22,6 +23,7 @@ window.Utils = (function () {
     return isNaN(d.getTime()) ? null : d;
   }
 
+  /* b−a 的整天数（毫秒差向下取整）：两端为本地零点日期时=日历天数差，带时刻则舍去不足一天 */
   function daysBetween(a, b) {
     if (!a || !b) return null; // 脏数据兜底：缺日期返回 null，不抛错
     const ms = (b.getTime() - a.getTime());
@@ -96,6 +98,7 @@ window.Utils = (function () {
     const diff = daysBetween(d, new Date());
     if (diff === 0) return '今天';
     if (diff === 1) return '昨天';
+    if (diff < 0) return (-diff) + ' 天后'; // 未来日期（倒计时等）
     return diff + ' 天前';
   }
 
@@ -146,6 +149,8 @@ window.Utils = (function () {
     while ((d.getDay() + 6) % 7 !== 0) d.setDate(d.getDate() + 1);
     return d;
   }
+  /* 日期 → 所属期次键。week 口径（关键）：取该日所在周的周一，年=周一年份（跨年周归周一所在年，
+     与 ISO 周口径不同），周数=距当年首个周一的整周数+1——键随日期严格单调、无歧义 */
   function periodKeyOf(period, d) {
     const dt = d || new Date();
     if (period === 'year') return String(dt.getFullYear());
@@ -158,6 +163,8 @@ window.Utils = (function () {
     }
     return todayStr(dt); // day
   }
+  /* 期次键 → 起止日窗（本地零点日期，含端点）：week=周一~周日、day=单日（start=end）。
+     注意 W 序号不校验范围（W0/W53 也会解析出窗），键来源应是 periodKeyOf；解析失败返回 null */
   function periodRange(period, periodKey) {
     // 周期起止日（含端点）；解析失败返回 null
     let m;
@@ -188,6 +195,7 @@ window.Utils = (function () {
     const d = parseDate(String(periodKey || ''));
     return d ? { start: d, end: d } : null;
   }
+  /* 期次导航：从本期窗起点推 delta 格再用 periodKeyOf 重新归键——跨年/跨季边界自动落回合法键 */
   function shiftPeriodKey(period, periodKey, delta) {
     // 期次导航：delta=±1（年/季/月/周/日各推一格）
     const r = periodRange(period, periodKey);

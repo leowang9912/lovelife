@@ -155,17 +155,33 @@ async function main() {
       segM.click(); await sleep(150);
       hb = w.document.querySelector('#home-habits') || hb; // 重渲脱钩：重查
     }
-    const card = hb.querySelector('[data-hb-card="h1"]');
-    const yCell = hb.querySelector('[data-hb-cell="h1"][data-date="' + dayN(1) + '"]');
+    // 月初昨天格落在上月：按需回翻一月定位；今天格用「今天」钮回锚（重渲后一律重查）
+    const box = function () { return w.document.querySelector('#home-habits') || hb; };
+    const cardNow = function () { return box().querySelector('[data-hb-card="h1"]'); };
+    const cellAt = function (ds) { return box().querySelector('[data-hb-cell="h1"][data-date="' + ds + '"]'); };
+    const gotoToday = async function () { const b = box().querySelector('[data-hb-today]'); if (b) { b.click(); await sleep(200); } };
+    const findY = async function () {
+      let c = cellAt(dayN(1));
+      if (!c) {
+        const mv = box().querySelector('[data-hb-mv="-1"]');
+        if (mv) { mv.click(); await sleep(250); c = cellAt(dayN(1)); }
+      }
+      return c;
+    };
+    const yCell = await findY();
+    assert(yCell, '昨天格应可见');
     yCell.click(); // 补打昨天
-    assert(!card.classList.contains('done'), '补打历史格不应触发 done');
-    const cell = hb.querySelector('[data-hb-cell="h1"][data-date="' + TODAY + '"]');
+    assert(!cardNow().classList.contains('done'), '补打历史格不应触发 done');
+    await gotoToday();
+    const cell = cellAt(TODAY);
+    assert(cell, '今日格应可见');
     cell.click();
-    assert(card.classList.contains('done'), '今日打卡应触发 done');
-    yCell.click(); // 取消昨天
-    assert(card.classList.contains('done'), '取消历史格不应影响 done（只看今天）');
-    cell.click();
-    assert(!card.classList.contains('done'), '取消今日后 done 应消失');
+    assert(cardNow().classList.contains('done'), '今日打卡应触发 done');
+    (await findY()).click(); // 取消昨天
+    assert(cardNow().classList.contains('done'), '取消历史格不应影响 done（只看今天）');
+    await gotoToday();
+    cellAt(TODAY).click();
+    assert(!cardNow().classList.contains('done'), '取消今日后 done 应消失');
     console.log('PASS ' + cur);
   }
 
@@ -264,10 +280,15 @@ async function main() {
       '周视图二值 toggle + done 同步');
     cellK.click();
     assert(S.habitCountOf('hk', TODAY) === 0, '周视图二值再点应取消');
-    // 历史格：计数弹编辑（同月视图口径）——昨天可能在上周列（周一跨周），翻上一周
-    hb.querySelector('[data-hb-mv="-1"]').click();
-    hb = doc.querySelector('#home-habits');
-    const yCell = hb.querySelector('[data-hb-cell="hc"][data-date="' + dayN(1) + '"]');
+    // 历史格：计数弹编辑（同月视图口径）——昨天仅在周一跨周时才在上一周，按需翻页定位
+    let yCell = hb.querySelector('[data-hb-cell="hc"][data-date="' + dayN(1) + '"]');
+    if (!yCell) {
+      hb.querySelector('[data-hb-mv="-1"]').click();
+      await sleep(250);
+      hb = doc.querySelector('#home-habits');
+      yCell = hb.querySelector('[data-hb-cell="hc"][data-date="' + dayN(1) + '"]');
+    }
+    assert(yCell, '周视图昨天格应可见');
     yCell.click();
     const m = lastModal(doc);
     assert(m && m.querySelector('#hd-n'), '周视图计数历史格应弹日编辑层');

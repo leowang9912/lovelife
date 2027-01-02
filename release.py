@@ -19,6 +19,15 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 DIST = os.path.join(ROOT, "dist")
 VERSION_FILE = os.path.join(ROOT, "version.json")
 
+# ====== 发版顺序（顺序错了 zip 里就是旧产物，先读这段再动手） ======
+# 本脚本"版本同步 + 打包"一步完成，但 exe 是**上一次构建**的产物（INCLUDE 打包的是
+# 项目根的 lovelife-server.exe）。带版本号发版的正确顺序：
+#   ① python release.py X.Y.Z   —— 同步版本号到 version.json / app/serve.py（SERVER_BUILD）/
+#      app/js/app.js（FRONTEND_VERSION）/ exe-version-info.txt（exe 版本资源）；
+#   ② python build_exe.py       —— 用新 exe-version-info.txt 重建 exe（版本资源嵌进去）；
+#   ③ python release.py         —— 不带参数再跑一次，此时 zip 里才是新 exe。
+# 只改代码不改版本：直接 ③ 即可（但 serve.py 的代码是打进 exe 的，仍要走 ②③）。
+# 铁律：data/ 永不打包（个人数据不进发布物）；EXCLUDE_DIRS/点开头文件一律排除。
 INCLUDE = ["app", "lovelife.bat", "lovelife-widget.bat", "lovelife-server.exe", "README.md", "LICENSE", "CHANGELOG.md", "version.json", "首次使用说明.txt", "NON-COMMERCIAL.md"]
 EXCLUDE_DIRS = {"__pycache__", ".browser-profile", "update-staging"}
 
@@ -55,6 +64,14 @@ def main():
             sys.exit(1)
         old = manifest.get("version")
         manifest["version"] = new_ver
+        # versionCode：单调递增整数（v1.3.1 更新识别加固——旧解析器炸版本串时的兑底比较键）
+        # 约定：主*10000+次*100+修；四段版本（x.y.z.vN）取前三段（N 递增不改 code，发版时手动提）
+        # ⚠ 踩坑提醒：serve.py check_update 在双方都有 code 时**只比 code**——发 x.y.z.vN
+        # 递增 N 时若忘了手动把 versionCode 提上去，老用户会被判"已是最新"收不到更新。
+        # 发四段版本的 checklist：跑完本脚本后手工把 version.json 的 versionCode +1 再打包。
+        _m3 = re.match(r"^(\d+)\.(\d+)\.(\d+)", new_ver)
+        if _m3:
+            manifest["versionCode"] = int(_m3.group(1)) * 10000 + int(_m3.group(2)) * 100 + int(_m3.group(3))
         # 同步下载地址中的版本号（v1.2.16.v1 四段也要整体替换）
         for k, v in list((manifest.get("assets") or {}).items()):
             manifest["assets"][k] = re.sub(r"v\d+(?:\.\d+)+(?:\.v\d+)?", "v" + new_ver, v)
@@ -102,6 +119,12 @@ def main():
     if missing:
         print("缺少文件:", missing)
         sys.exit(1)
+    # v1.3.2 守卫：exe 早于 serve.py=版本同步后没重建 exe，zip 会带旧程序
+    # （两段式流程：先 release.py 同步→build_exe→再 release.py 重打，此处只警告不拦）
+    exe_p = os.path.join(ROOT, "lovelife-server.exe")
+    srv_p = os.path.join(ROOT, "app", "serve.py")
+    if os.path.isfile(exe_p) and os.path.isfile(srv_p) and os.path.getmtime(exe_p) < os.path.getmtime(srv_p):
+        print("警告: lovelife-server.exe 早于 app/serve.py——请先 build_exe.py 再重跑 release.py，否则 zip 内是旧程序")
 
     with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as z:
         for name in INCLUDE:

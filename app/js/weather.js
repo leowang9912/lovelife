@@ -101,6 +101,7 @@ window.Weather = (function () {
         max: Math.round(Number((d.temperature_2m_max || [])[i])),
         desc: w[0], icon: w[1], source: 'auto', fetchedAt: stamp, seq: seq
       };
+      // min/max 走 Number+Math.round：上游缺值会变 NaN，展示侧需容错（本层不修数）
     });
     return out;
   }
@@ -232,6 +233,7 @@ window.Weather = (function () {
       if (tHit || sHit) combos.push({ combo: c, rank: tHit ? 0 : 1 });
     });
     combos.sort(function (a, b) { return a.rank - b.rank; });
+    // 两路推荐评分口径不同：outfits 按温度距离（0=重叠 / ≤3=邻近 / 10=同季兜底），combos 按 温度命中 rank0、同季 rank1；改动勿混用
     return {
       outfits: scored.slice(0, 4).map(function (x) { return x.rec; }),
       combos: combos.slice(0, 4).map(function (x) { return x.combo; }),

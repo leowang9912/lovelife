@@ -1,6 +1,10 @@
 /* views-plans.js — 人生计划（v1.3.0）：年/季/月/周/日目标 + 进度轨迹 + 打卡联动
    进度三模式：percent（百分比）/ manual（数值目标）/ checkin（打卡计数，绑定习惯自动累计）。
-   设计语言与倒计时卡/统计页同源（白卡 + --line-soft + --shadow-card + --accent 环）。 */
+   设计语言与倒计时卡/统计页同源（白卡 + --line-soft + --shadow-card + --accent 环）。
+   维护提示（改前先读）：
+   ① 会话态 viewPeriod/viewShift/viewKeyOverride/curKey 决定「看哪一期」，深链统一走 goto()；
+   ② render() 全量重建 DOM 后 bind() 逐控件重绑，任何数据变更都靠 render(root) 收口，别打 DOM 补丁；
+   ③ 打卡只写习惯（doCheckin → storage.syncPlanLogs 引擎统一记轨迹/自动完成），计划页绝不自写轨迹防双写。 */
 window.PlansView = (function () {
   const U = window.Utils;
   const S = window.Storage;
@@ -11,14 +15,18 @@ window.PlansView = (function () {
     { id: 'year', label: '年' }, { id: 'quarter', label: '季' }, { id: 'month', label: '月' },
     { id: 'week', label: '周' }, { id: 'day', label: '日' }
   ];
-  /* 会话态：当前周期档 + 期次偏移（0=本期，±1=上/下一期……）+ 深链键覆写 + 类别筛选 */
+  /* 会话态：当前周期档 + 期次偏移（0=本期，±1=上/下一期……）+ 深链键覆写 + 类别筛选 + 排序 */
   let viewPeriod = 'month';
   let viewShift = 0;
   let viewKeyOverride = '';
   let viewCat = '';
+  let viewSort = 'cat'; // v1.3.1：cat=分类分组（默认）/ pct=进度 / name=名称
 
-  function resetState() { viewPeriod = 'month'; viewShift = 0; viewKeyOverride = ''; viewCat = ''; }
+  function resetState() { viewPeriod = 'month'; viewShift = 0; viewKeyOverride = ''; viewCat = ''; viewSort = 'cat'; }
 
+  /* 当前期次键：viewKeyOverride（深链覆写）优先，否则 = 基准键按 viewShift 逐格偏移。
+     三条不变式（改它注意）：goto() 写覆写并清 viewCat；手动切周期/翻页清覆写（bind 内）；
+     「回到本期」按钮显隐也依赖本键是否等于基准键。 */
   function curKey() {
     if (viewKeyOverride) return viewKeyOverride;
     let k = U.periodKeyOf(viewPeriod);
@@ -72,12 +80,27 @@ window.PlansView = (function () {
   }
 
   /* 目标卡（二期瘦身）：进度环 + 信息列 + 双按钮操作行。
-     周期徽章移除（右上期次已有）；截止日短式；阶段条短标签+迷你进度条；删除/阶段收进编辑器 */
+     周期徽章移除（右上期次已有）；截止日短式；阶段条短标签+迷你进度条；删除/阶段收进编辑器
+     渲染要点（改它注意）：
+     - 阶段 chips 只显顶层（planTopStages），超 MAX_CHIPS=6 折叠「+N」收进「阶段管理」；pl-item 清单同理 MAX_ITEMS=5
+     - 主操作三态：done=撤销完成 / checkin=打卡（非本期窗口改「补充/修正」防记错期）/ checklist=无按钮（点清单项即更新）
+     - 完成态 done 只看 status（撤销完成才有效）；「今日已打卡」只封顶 check 型，计次型一天可累加 */
+  /* 阶段 chip（v1.3.2 抽公用）：短标签 + 窗口实际/计划迷你条；点按跳到该阶段窗口。
+     层级过滤在调用方：母卡传 planTopStages（顶层）、阶段卡传 planSubStages（子级）——
+     别在本函数里再按 parentStageId 过滤，否则嵌套 chips 会串层 */
+  function stageChipHTML(db, goal, k) {
+    const kp = M.planStageProgress(db, goal, k);
+    return '<button type="button" class="pl-stage-chip' + (kp.target > 0 && kp.actual >= kp.target ? ' done' : '') + '" data-st-jump="' + U.escapeHtml(k.id) + '" title="' + U.escapeHtml((k.title || U.periodShort(k.period, k.periodKey)) + ' · ' + kp.text) + '">' +
+      '<span class="pl-stage-k">' + U.escapeHtml(U.periodShort(k.period, k.periodKey)) + '</span>' +
+      '<span class="pl-stage-bar"><span class="pl-stage-fill" style="width:' + Math.max(0, Math.min(100, kp.pct)) + '%"></span></span>' +
+      '<span class="pl-stage-pct">' + Math.round(kp.pct) + '%</span></button>';
+  }
+
   function goalCardHTML(db, g, p) {
     p = p || M.planProgress(db, g);
     const done = g.status === 'done'; // v1.3.0 修复：完成态只看 status（撤销完成才有效）
     const hab = g.habitId ? habitOf(db, g.habitId) : null;
-    const habMissing = g.mode === 'checkin' && g.habitId && !hab && !M.planChildren(db, g).length;
+    const habMissing = g.mode === 'checkin' && g.habitId && !hab;
     // 「今日已打卡」只封顶 check 型（再点=toggle 翻转）；计次型一天可多次累加（帮助文案承诺）
     const doneToday = g.mode === 'checkin' && hab && hab.type !== 'count' && habitDoneToday(db, hab);
     const r = U.periodRange(g.period, g.periodKey);
@@ -85,7 +108,7 @@ window.PlansView = (function () {
     const today = U.todayStr();
     const inRange = !!(r && r.start && r.end && today >= U.todayStr(r.start) && today <= U.todayStr(r.end));
     const over = !done && r && r.end && U.daysBetween(U.parseDate(today), r.end) < 0;
-    const kids = M.planChildren(db, g); // 阶段（增强）：子目标汇总
+    const stages = M.planTopStages(db, g.id); // v1.3.1：观察视图阶段；v1.3.2 只显顶层（子阶段收进阶段卡）
     const parent = g.parentId ? M.planParent(db, g) : null;
     const catName = catNameOf(db, g.catId);
     const statusTag = done
@@ -93,36 +116,41 @@ window.PlansView = (function () {
       : g.status === 'abandoned'
         ? '<span class="tag">已搁置</span>'
         : over ? '<span class="tag tag-warn">已过期</span>' : '';
-    const habBadge = g.mode === 'checkin' && !kids.length
+    const habBadge = g.mode === 'checkin'
       ? (habMissing
         ? '<span class="tag tag-warn" title="关联习惯已删除，进度冻结，可编辑改绑">习惯已删除</span>'
         : '<span class="tag">' + UI.icon('flame', 11) + ' ' + U.escapeHtml(hab ? hab.name : '') + '</span>')
       : '';
     const catBadge = catName ? '<span class="tag">' + U.escapeHtml(catName) + '</span>' : '';
+    // v1.3.1：上级只留图标钮（旧文字徽章信息冗余）——悬停见全名
     const parentBadge = parent
-      ? '<button type="button" class="tag tag-link" data-plan-goto="' + U.escapeHtml(parent.id) + '" title="跳到上级目标">↑ ' + U.escapeHtml(parent.title) + '</button>'
+      ? '<button type="button" class="tag tag-link pl-up-ic" data-plan-goto="' + U.escapeHtml(parent.id) +
+        '" title="回到母目标：' + U.escapeHtml(parent.title) + '" aria-label="回到母目标">' + UI.icon('corner-up-left', 12) + '</button>'
       : '';
-    // 阶段条（二期）：短标签 + 迷你进度条，点按跳到该阶段；绝不撑爆卡片。
-    // 三期：超 6 个封顶 +「+N」（阶段多时卡片不再无限变高）
+    // 阶段观察条（v1.3.1）：短标签 + 窗口实际/计划迷你条；点按跳到该阶段窗口
     const MAX_CHIPS = 6;
-    const stageStrip = kids.length
-      ? '<div class="pl-stages">' + kids.slice(0, MAX_CHIPS).map(function (k) {
-        const kp = M.planProgress(db, k);
-        return '<button type="button" class="pl-stage-chip' + (k.status === 'done' ? ' done' : '') + '" data-plan-goto="' + U.escapeHtml(k.id) + '" title="' + U.escapeHtml(k.title) + ' · ' + U.escapeHtml(kp.text) + '">' +
-          '<span class="pl-stage-k">' + U.escapeHtml(U.periodShort(k.period, k.periodKey)) + '</span>' +
-          '<span class="pl-stage-bar"><span class="pl-stage-fill" style="width:' + Math.max(0, Math.min(100, kp.pct)) + '%"></span></span>' +
-          '<span class="pl-stage-pct">' + Math.round(kp.pct) + '%</span></button>';
+    const stageStrip = stages.length
+      ? '<div class="pl-stages">' + stages.slice(0, MAX_CHIPS).map(function (k) {
+        return stageChipHTML(db, g, k);
       }).join('') +
-      (kids.length > MAX_CHIPS ? '<span class="pl-stage-chip more" title="其余阶段见「编辑→阶段」">+' + (kids.length - MAX_CHIPS) + '</span>' : '') +
+      (stages.length > MAX_CHIPS ? '<span class="pl-stage-chip more" title="其余阶段见「阶段管理」">+' + (stages.length - MAX_CHIPS) + '</span>' : '') +
       '</div>'
       : '';
-    // 基值明示（二期）：聚合卡 current=基值+Σ阶段，基值>0 时标注，合计与阶段之和一目了然
-    const baseNote = kids.length && p.base > 0
-      ? '<span class="muted small">（基值 ' + p.base + '）</span>'
+    // 逐项打卡清单（v1.3.2）：外显卡片、点子项切换完成（完成项划掉），勾选派生进度
+    const items = (g.mode === 'checklist' && Array.isArray(g.items)) ? g.items : [];
+    const MAX_ITEMS = 5;
+    const itemStrip = items.length
+      ? '<div class="pl-items">' + items.slice(0, MAX_ITEMS).map(function (it) {
+        return '<button type="button" class="pl-item' + (it.done ? ' done' : '') + '" data-item-toggle="' + U.escapeHtml(it.id) + '" data-item-goal="' + U.escapeHtml(g.id) + '" title="' + (it.done ? '点击取消完成' : '点击标记完成') + '">' +
+          '<span class="pl-item-box">' + (it.done ? '☑' : '☐') + '</span>' +
+          '<span class="pl-item-name">' + U.escapeHtml(it.text) + '</span></button>';
+      }).join('') +
+      (items.length > MAX_ITEMS ? '<span class="pl-item more" title="其余清单项见目标详情">+' + (items.length - MAX_ITEMS) + '</span>' : '') +
+      '</div>'
       : '';
-    // 七期：汇总提示并进副行（原占按键行，徽章行放不下长文案）
-    const aggNote = !done && kids.length && g.mode === 'percent'
-      ? '<span class="muted small"> · 进度由阶段自动汇总</span>'
+    // 基值明示：打卡型 current=基值+打卡数，基值>0 时标注
+    const baseNote = g.mode === 'checkin' && p.base > 0
+      ? '<span class="muted small">（基值 ' + p.base + '）</span>'
       : '';
     return '<div class="pl-card' + (done ? ' done' : '') + '" data-plan="' + U.escapeHtml(g.id) + '">' +
       '<div class="pl-card-main">' +
@@ -133,31 +161,71 @@ window.PlansView = (function () {
       '<div class="pl-actions">' +
       (done
         ? '<button type="button" class="btn btn-ghost btn-sm" data-plan-reopen="' + U.escapeHtml(g.id) + '">撤销完成</button>'
-        : (kids.length
-          // 聚合卡（有阶段）：进度由阶段汇总，只留基值修正（percent 型全自动无按钮）
-          ? (g.mode === 'percent'
+        : (g.mode === 'checkin' && hab && !habMissing
+          ? (!inRange
+            // 非本期（翻看上/下一期）：打卡不进本期窗口（修 #3），主操作换成补充/修正
+            ? '<button type="button" class="btn btn-primary btn-sm" data-plan-prog="' + U.escapeHtml(g.id) + '">补充/修正</button>'
+            : (doneToday
+              ? '<button type="button" class="btn btn-ghost btn-sm" disabled>今日已打卡 ✓</button>'
+              : '<button type="button" class="btn btn-primary btn-sm" data-plan-checkin="' + U.escapeHtml(g.id) + '">' +
+              (hab.type === 'count' ? '去打卡 +1' : '去打卡') + '</button>'))
+          : (g.mode === 'checklist'
+            // 逐项打卡（v1.3.2）：点清单项即更新，不需要「更新进度」钮
             ? ''
-            : '<button type="button" class="btn btn-primary btn-sm" data-plan-prog="' + U.escapeHtml(g.id) + '">调整基值</button>')
-          : (g.mode === 'checkin' && hab && !habMissing
-            ? (!inRange
-              // 非本期（翻看上/下一期）：打卡不进本期窗口（修 #3），主操作换成补充/修正
-              ? '<button type="button" class="btn btn-primary btn-sm" data-plan-prog="' + U.escapeHtml(g.id) + '">补充/修正</button>'
-              : (doneToday
-                ? '<button type="button" class="btn btn-ghost btn-sm" disabled>今日已打卡 ✓</button>'
-                : '<button type="button" class="btn btn-primary btn-sm" data-plan-checkin="' + U.escapeHtml(g.id) + '">' +
-                (hab.type === 'count' ? '去打卡 +1' : '去打卡') + '</button>'))
-            : '<button type="button" class="btn btn-primary btn-sm" data-plan-prog="' + U.escapeHtml(g.id) + '">' +
-            (kids.length ? '调整基值' : '更新进度') + '</button>'))) +
+            : '<button type="button" class="btn btn-primary btn-sm" data-plan-prog="' + U.escapeHtml(g.id) + '">更新进度</button>'))) +
       // 七期：编辑改铅笔图标（文字标签见 title/aria-label）
       '<button type="button" class="btn btn-ghost btn-sm pl-edit-ic" data-plan-edit="' + U.escapeHtml(g.id) +
       '" title="编辑" aria-label="编辑">' + UI.icon('pencil', 14) + '</button>' +
       '</div></div>' +
       '<div class="pl-title" title="' + U.escapeHtml(g.title) + '">' + U.escapeHtml(g.title) + '</div>' +
-      '<div class="pl-sub">' + U.escapeHtml(p.text) + baseNote + aggNote + '</div>' +
+      '<div class="pl-sub">' + U.escapeHtml(p.text) + baseNote + '</div>' +
       stageStrip +
+      itemStrip +
       '</div></div></div>';
   }
 
+  /* 阶段观察卡（v1.3.1）：时间窗视图——更新=往母目标记一条带窗口时间的轨迹
+     v1.3.2：卡上外显子阶段 chips + 「拆分」入口（嵌套拆分逐级收纳）
+     子 chips 来自 planSubStages（本阶段下一级），同样 MAX_CHIPS=6 折叠；
+     窗口完成判定 = target>0 且 actual>=target（与 planDone 同语义，只是作用在窗口观察值上） */
+  function stageCardHTML(db, s, goal) {
+    const kp = M.planStageProgress(db, goal, s);
+    const done = kp.target > 0 && kp.actual >= kp.target;
+    const label = s.title || U.periodShort(s.period, s.periodKey);
+    const catName = catNameOf(db, goal.catId);
+    const subs = M.planSubStages(db, s.id);
+    const MAX_CHIPS = 6;
+    const subStrip = subs.length
+      ? '<div class="pl-stages">' + subs.slice(0, MAX_CHIPS).map(function (k) {
+        return stageChipHTML(db, goal, k);
+      }).join('') +
+      (subs.length > MAX_CHIPS ? '<span class="pl-stage-chip more" title="其余子阶段见「拆分」管理">+' + (subs.length - MAX_CHIPS) + '</span>' : '') +
+      '</div>'
+      : '';
+    return '<div class="pl-card' + (done ? ' done' : '') + '" data-stage="' + U.escapeHtml(s.id) + '">' +
+      '<div class="pl-card-main">' +
+      '<div class="pl-ring-wrap">' + ringSVG(kp.pct, done) + '</div>' +
+      '<div class="pl-info">' +
+      '<div class="pl-tags-row">' +
+      // v1.3.2 试用修正：阶段卡不显分类徽章与期次蓝框（标题/右上角已能区分），只留回母目标图标
+      '<div class="pl-tags">' +
+      '<button type="button" class="tag tag-link pl-up-ic" data-plan-goto="' + U.escapeHtml(goal.id) +
+      '" title="回到母目标：' + U.escapeHtml(goal.title) + '" aria-label="回到母目标">' + UI.icon('corner-up-left', 12) + '</button>' +
+      '</div>' +
+      '<div class="pl-actions">' +
+      '<button type="button" class="btn btn-ghost btn-sm" data-st-split="' + U.escapeHtml(s.id) + '" title="把本阶段继续拆到更低阶段">拆分</button>' +
+      '<button type="button" class="btn btn-primary btn-sm" data-st-prog="' + U.escapeHtml(s.id) + '">更新进度</button>' +
+      '<button type="button" class="btn btn-ghost btn-sm pl-edit-ic" data-st-edit="' + U.escapeHtml(s.id) +
+      '" title="编辑阶段" aria-label="编辑阶段">' + UI.icon('pencil', 14) + '</button>' +
+      '</div></div>' +
+      '<div class="pl-title" title="' + U.escapeHtml(label + '（' + goal.title + '）') + '">' + U.escapeHtml(label) + '</div>' +
+      '<div class="pl-sub">' + U.escapeHtml(kp.text) + '<span class="muted small"> · ' + U.escapeHtml(goal.title) + '</span></div>' +
+      subStrip +
+      '</div></div></div>';
+  }
+
+  /* 本期总览 KPI：进行中数 / 平均完成度（只算 active，除零已挡）/ 已完成数 / 本期剩余天数
+     （零点对零点口径；未来期次显「未开始」，防剩余天数误导） */
   function overviewHTML(db, goals, key, pmap) {
     const active = goals.filter(function (g) { return g.status === 'active'; });
     // 统计口径与分组一致：平均完成度=进行中目标；已完成=status done（修 #24）
@@ -181,6 +249,11 @@ window.PlansView = (function () {
       '</div>';
   }
 
+  /* 主渲染管线（一切就地刷新的收口）：
+     ensureHabitSeeds 播种 → reconcilePlans 状态自愈（撤销打卡/进度回落后 done→active）→
+     过滤本期目标 + 窗口命中当前 key 的阶段卡 → 一次算完 pmap（排序/总览/卡片共用，#25）→
+     排序（cat/pct/name）→ 组装空态/平铺混排/分类分组 → bind。
+     改它注意：数据变更后必须 render(root) 全量重建，不要在旧节点上做补丁式修改。 */
   function render(main) {
     if (S.ensureHabitSeeds) S.ensureHabitSeeds(); // 纯内存播种：种子绑定的卡片不误报「关联习惯已删除」
     // 状态对称闭环（v1.3.0 修复）：撤销打卡/进度回落后，done 但未达标 → 回退 active
@@ -195,41 +268,80 @@ window.PlansView = (function () {
     // 进度一次算完（#25）：排序/总览/卡片共用，避免 O(n·log n) 重算
     const pmap = {};
     goals.forEach(function (g) { pmap[g.id] = M.planProgress(db, g); });
-    // 组内排序（三期）：进行中在前（截止近→进度高），已完成/已搁置沉底
+    // v1.3.1：阶段观察卡并入本期（窗口命中当前期次的 stage 视图）
+    const stageCards = [];
+    (((db.plans || {}).stages) || []).forEach(function (s) {
+      if (!s || s.period !== viewPeriod || s.periodKey !== key) return;
+      const goal = goals.filter(function (g) { return g.id === s.goalId; })[0] ||
+        (((db.plans || {}).goals) || []).filter(function (g) { return g.id === s.goalId; })[0];
+      if (!goal || (viewCat && goal.catId !== viewCat)) return;
+      stageCards.push({ s: s, goal: goal });
+    });
+    // 排序（v1.3.1）：分类分组（默认）/ 进度 / 名称
     const rank = { active: 0, done: 1, abandoned: 2 };
-    goals.sort(function (a, b) {
-      const ra = rank[a.status], rb = rank[b.status];
-      if (ra !== rb) return ra - rb;
-      const ka = String(a.deadline || '9999-99-99'), kb = String(b.deadline || '9999-99-99');
-      if (ka !== kb) return ka < kb ? -1 : 1;
-      return pmap[b.id].pct - pmap[a.id].pct;
-    });
-    // 三期：按类别分大组（cats 顺序 + 未分类残尾；orphan catId 归未分类）
-    const catIds = (((db.plans || {}).cats) || []).map(function (c) { return c.id; });
-    const groups = catIds.map(function (cid) {
-      return {
-        id: cid,
-        label: catNameOf(db, cid) || '未分类',
-        list: goals.filter(function (g) { return g.catId === cid; })
-      };
-    });
-    const orphan = goals.filter(function (g) { return g.catId && catIds.indexOf(g.catId) < 0; });
-    const noCat = goals.filter(function (g) { return !g.catId; });
-    if (orphan.length || noCat.length) {
-      groups.push({ id: '', label: '未分类', list: noCat.concat(orphan) });
+    const byPct = function (a, b) { return ((pmap[b.id] || {}).pct || 0) - ((pmap[a.id] || {}).pct || 0); }; // goal 对象无 pct，须走 pmap
+    if (viewSort === 'pct') {
+      goals.sort(byPct);
+      stageCards.sort(function (a, b) {
+        return M.planStageProgress(db, b.goal, b.s).pct - M.planStageProgress(db, a.goal, a.s).pct;
+      });
+    } else if (viewSort === 'name') {
+      goals.sort(function (a, b) { return String(a.title || '').localeCompare(String(b.title || ''), 'zh'); });
+      stageCards.sort(function (a, b) {
+        return String(a.s.title || a.goal.title || '').localeCompare(String(b.s.title || b.goal.title || ''), 'zh');
+      });
+    } else {
+      // 分类分组（默认）：组内进行中在前（截止近→进度高），已完成/已搁置沉底
+      goals.sort(function (a, b) {
+        const ra = rank[a.status], rb = rank[b.status];
+        if (ra !== rb) return ra - rb;
+        const ka = String(a.deadline || '9999-99-99'), kb = String(b.deadline || '9999-99-99');
+        if (ka !== kb) return ka < kb ? -1 : 1;
+        return pmap[b.id].pct - pmap[a.id].pct;
+      });
     }
-    const body = goals.length
-      ? groups.filter(function (gr) { return gr.list.length; }).map(function (gr) {
+    const goalCardOf = function (g) { return goalCardHTML(db, g, pmap[g.id]); };
+    const stageCardOf = function (sc) { return stageCardHTML(db, sc.s, sc.goal); };
+    let body;
+    if (!goals.length && !stageCards.length) {
+      body = '<div class="empty-state empty-card"><div class="empty-icon">' + UI.icon('target', 48) + '</div>' +
+        (viewCat
+          ? '<p>「' + U.escapeHtml(catNameOf(db, viewCat) || '该类别') + '」下本期暂无目标</p>'
+          : '<p>本期还没有目标——为' + U.periodLabel(viewPeriod, key) + '定一个小目标吧</p>') +
+        '<button class="btn btn-primary" id="pl-empty-add">＋ 添加目标</button></div>';
+    } else if (viewSort !== 'cat') {
+      // 进度/名称：目标+阶段卡平铺混排（各按自身键已排好）
+      const flat = [];
+      goals.forEach(function (g) { flat.push({ k: viewSort === 'pct' ? pmap[g.id].pct : String(g.title || ''), html: goalCardOf(g) }); });
+      stageCards.forEach(function (sc) {
+        const kp = M.planStageProgress(db, sc.goal, sc.s);
+        flat.push({ k: viewSort === 'pct' ? kp.pct : String(sc.s.title || sc.goal.title || ''), html: stageCardOf(sc) });
+      });
+      if (viewSort === 'pct') flat.sort(function (a, b) { return b.k - a.k; });
+      else flat.sort(function (a, b) { return String(a.k).localeCompare(String(b.k), 'zh'); });
+      body = '<div class="pl-group"><div class="pl-grid">' + flat.map(function (f) { return f.html; }).join('') + '</div></div>';
+    } else {
+      // 分类分组（默认）：cats 顺序 + 未分类残尾；orphan catId 归未分类
+      const catIds = (((db.plans || {}).cats) || []).map(function (c) { return c.id; });
+      const inCat = function (cid, catOf) {
+        return goals.filter(function (g) { return g.catId === cid; }).map(goalCardOf)
+          .concat(stageCards.filter(function (sc) { return sc.goal.catId === cid; }).map(stageCardOf));
+      };
+      const groups = catIds.map(function (cid) {
+        return { label: catNameOf(db, cid) || '未分类', list: inCat(cid) };
+      });
+      const orphan = goals.filter(function (g) { return g.catId && catIds.indexOf(g.catId) < 0; }).map(goalCardOf)
+        .concat(stageCards.filter(function (sc) { return sc.goal.catId && catIds.indexOf(sc.goal.catId) < 0; }).map(stageCardOf));
+      const noCat = goals.filter(function (g) { return !g.catId; }).map(goalCardOf)
+        .concat(stageCards.filter(function (sc) { return !sc.goal.catId; }).map(stageCardOf));
+      if (orphan.length || noCat.length) groups.push({ label: '未分类', list: noCat.concat(orphan) });
+      body = groups.filter(function (gr) { return gr.list.length; }).map(function (gr) {
         return '<div class="pl-group">' +
           '<div class="muted small" style="margin:14px 0 8px">' + U.escapeHtml(gr.label) + ' · ' + gr.list.length + '</div>' +
-          '<div class="pl-grid">' + gr.list.map(function (g) { return goalCardHTML(db, g, pmap[g.id]); }).join('') + '</div>' +
+          '<div class="pl-grid">' + gr.list.join('') + '</div>' +
           '</div>';
-      }).join('')
-      : '<div class="empty-state empty-card"><div class="empty-icon">' + UI.icon('target', 48) + '</div>' +
-      (viewCat
-        ? '<p>「' + U.escapeHtml(catNameOf(db, viewCat) || '该类别') + '」下本期暂无目标</p>'
-        : '<p>本期还没有目标——为' + U.periodLabel(viewPeriod, key) + '定一个小目标吧</p>') +
-      '<button class="btn btn-primary" id="pl-empty-add">＋ 添加目标</button></div>';
+      }).join('');
+    }
 
     main.innerHTML =
       '<div class="page-head head-fixed"><h2>人生计划</h2><div class="page-actions">' +
@@ -245,11 +357,17 @@ window.PlansView = (function () {
       (((db.plans || {}).cats) || []).map(function (c) {
         return '<option value="' + U.escapeHtml(c.id) + '"' + (viewCat === c.id ? ' selected' : '') + '>' + U.escapeHtml(c.name) + '</option>';
       }).join('') + '</select>' +
+      '<select id="pl-sort" class="pl-cat-filter" title="排序方式">' +
+      '<option value="cat"' + (viewSort === 'cat' ? ' selected' : '') + '>分类排序</option>' +
+      '<option value="pct"' + (viewSort === 'pct' ? ' selected' : '') + '>按进度</option>' +
+      '<option value="name"' + (viewSort === 'name' ? ' selected' : '') + '>按名称</option>' +
+      '</select>' +
       '<span class="flex1"></span>' +
       '<button type="button" class="btn btn-ghost btn-sm" data-plan-nav="-1">' + UI.icon('chevron-left', 14) + ' 上一期</button>' +
       '<strong class="pl-key">' + U.escapeHtml(U.periodLabel(viewPeriod, key)) + '</strong>' +
       '<button type="button" class="btn btn-ghost btn-sm" data-plan-nav="1">下一期 ' + UI.icon('chevron-right', 14) + '</button>' +
-      ((viewShift || viewKeyOverride) ? '<button type="button" class="btn btn-ghost btn-sm" data-plan-nav="0">回到本期</button>' : '') +
+      // v1.3.1 试用修正：深链/偏移恰好落在本期时不再显示「回到本期」（点了无视觉变化易困惑）
+      ((viewShift || viewKeyOverride) && key !== U.periodKeyOf(viewPeriod) ? '<button type="button" class="btn btn-ghost btn-sm" data-plan-nav="0">回到本期</button>' : '') +
       '</div>' +
       overviewHTML(db, goals, key, pmap) +
       body;
@@ -257,7 +375,10 @@ window.PlansView = (function () {
     bind(main);
   }
 
-  /* ---------- 交互 ---------- */
+  /* ---------- 交互 ----------
+     bind(root)：render 重建 DOM 后逐控件重绑（旧节点随 innerHTML 回收，不会重复触发）。
+     卡片级点击穿透规则：e.target.closest('button, a, input, select, label') 命中即跳过，
+     保证按钮/链接不冒泡成「打开详情」。新增交互优先挂 data-* 属性、在这里集中绑定。 */
   function bind(root) {
     root.querySelectorAll('[data-plan-period]').forEach(function (b) {
       b.addEventListener('click', function () {
@@ -291,6 +412,12 @@ window.PlansView = (function () {
       viewCat = catFilter.value;
       render(root);
     });
+    // v1.3.1：排序切换（分类/进度/名称）
+    const sortSel = root.querySelector('#pl-sort');
+    if (sortSel) sortSel.addEventListener('change', function () {
+      viewSort = sortSel.value || 'cat';
+      render(root);
+    });
     // 五期：点卡片开完整详情（轨迹不外显卡上）——按钮/可点控件除外
     root.querySelectorAll('.pl-card').forEach(function (card) {
       card.addEventListener('click', function (e) {
@@ -303,6 +430,63 @@ window.PlansView = (function () {
       b.addEventListener('click', function () {
         const g = findGoal(b.getAttribute('data-plan-goto'));
         if (g) { goto(g.period, g.periodKey); render(root); }
+      });
+    });
+
+    // v1.3.1 阶段观察卡：点卡开母目标详情；按钮=更新进度/编辑阶段/跳窗口
+    root.querySelectorAll('[data-stage]').forEach(function (card) {
+      card.addEventListener('click', function (e) {
+        if (e.target.closest('button, a, input, select, label')) return;
+        const s = findStage(card.getAttribute('data-stage'));
+        const g = s && findGoal(s.goalId);
+        if (g) openGoalDetail(root, g);
+      });
+    });
+    root.querySelectorAll('[data-st-prog]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const s = findStage(b.getAttribute('data-st-prog'));
+        const g = s && findGoal(s.goalId);
+        if (s && g) openStageProgress(root, s, g);
+      });
+    });
+    root.querySelectorAll('[data-st-edit]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const s = findStage(b.getAttribute('data-st-edit'));
+        if (s) openStageEdit(root, s);
+      });
+    });
+    // v1.3.2 嵌套拆分：阶段卡「拆分」→ 在该阶段窗内拆子阶段
+    root.querySelectorAll('[data-st-split]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const s = findStage(b.getAttribute('data-st-split'));
+        const g = s && findGoal(s.goalId);
+        if (s && g) openSplit(root, g, s);
+      });
+    });
+    // v1.3.2 逐项打卡：点清单项切换完成（划掉/回退），勾选派生进度、全勾自动完成
+    root.querySelectorAll('[data-item-toggle]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const g = findGoal(b.getAttribute('data-item-goal'));
+        const iid = b.getAttribute('data-item-toggle');
+        if (!g) return;
+        const items = (g.items || []).map(function (x) {
+          return x.id === iid ? Object.assign({}, x, { done: !x.done }) : x;
+        });
+        const rec = Object.assign({}, g, { items: items, updatedAt: Date.now() });
+        const p = M.planProgress(S.getDB(), rec);
+        if (M.planDone(p)) {
+          if (rec.status === 'active') { rec.status = 'done'; rec.doneAt = Date.now(); } // 全勾自动完成
+        } else if (rec.status === 'done' && rec.doneAt) {
+          rec.status = 'active'; rec.doneAt = 0; // 取消勾选回退自动完成（手动完成不动）
+        }
+        S.savePlan(rec).then(function () { render(root); });
+      });
+    });
+    // 阶段 chip 跳窗口（母卡/阶段卡/拆分管理的短标签钮共用）：goto 到该阶段的期次再渲染
+    root.querySelectorAll('[data-st-jump]').forEach(function (b) {
+      b.addEventListener('click', function () {
+        const s = findStage(b.getAttribute('data-st-jump'));
+        if (s) { goto(s.period, s.periodKey); render(root); }
       });
     });
 
@@ -335,12 +519,18 @@ window.PlansView = (function () {
     });
   }
 
+  /* 按 id 反查目标/阶段——始终实时读 S.getDB()，弹窗开着时被后台同步改过也不会拿到陈旧对象 */
   function findGoal(id) {
     return (((S.getDB().plans || {}).goals) || []).filter(function (g) { return g.id === id; })[0] || null;
   }
+  function findStage(id) {
+    return (((S.getDB().plans || {}).stages) || []).filter(function (s) { return s && s.id === id; })[0] || null;
+  }
 
   /* 一键打卡（二期薄壳）：只调习惯写入——轨迹/自动完成由 storage.syncPlanLogs 统一同步
-     （任何入口打卡都走同一引擎，计划页不再自写轨迹防双写） */
+     （任何入口打卡都走同一引擎，计划页不再自写轨迹防双写）。
+     改它注意：checkinBusy 按目标 id 防重入（请求飞行中忽略连点，防 toggle 翻转/陈旧覆盖）；
+     窗口外 / 习惯已删 / 今日已打（check 型）都在此兜底拦截；计次型走 setHabitCount 累加可多次。 */
   const checkinBusy = {};
   function doCheckin(root, g) {
     if (checkinBusy[g.id]) return; // 防重入（#4）：请求飞行中忽略连点（防 toggle 翻转/陈旧覆盖）
@@ -371,7 +561,9 @@ window.PlansView = (function () {
   }
 
   /* 达标钩子（v1.3.0 修复）：进度达标且进行中 → 置完成（记 doneAt=自动完成标记）；
-     reconcilePlans 只回退带 doneAt 的目标——手动「已完成」（可低于目标）不被自动翻回 */
+     reconcilePlans 只回退带 doneAt 的目标——手动「已完成」（可低于目标）不被自动翻回。
+     手选状态优先：仅当用户没手动改过状态（statusPicked=false）才跑本钩子，
+     手选「进行中」保存后不会被立刻翻回 done（openEditor 保存分支的前置条件） */
   function maybeAutoDone(rec, p) {
     const done = M.planDone(p);
     if (done && rec.status === 'active') {
@@ -381,7 +573,14 @@ window.PlansView = (function () {
     return done;
   }
 
-  /* ---------- 新建/编辑目标 ---------- */
+  /* ---------- 新建/编辑目标 ----------
+     四模式（percent/manual/checkin/checklist）字段面板随模式重绘（paintRows），保存分支互斥收口。
+     改它注意：
+     - 清单草稿 itemsDraft 跨模式切换保留，仅 checklist 分支收口入库；切走即丢弃（rec.items 清空）
+     - 幽灵习惯（#8）：绑定 def 缺失时补占位 option，保存回退保留原 habitId——别改成强制清空，会卡住普通编辑
+     - 保存分支各模式互斥清零他模式字段（progress/target/current/unit/items），防旧模式字段串味
+     - 打卡型 current=手动基值（与打卡叠加）；unit 默认「次」可自定义（v1.3.2 打卡单位）
+     - doneAt 状态机（#2/#10）：手选「已完成」不带标记；状态离开 done 清标记；仅状态未手动改过才跑 maybeAutoDone */
   function openEditor(root, g) {
     const db = S.getDB();
     // 预设习惯（运动/阅读/早睡）是内存种子：先播种再列，选择器与首页同口径；
@@ -399,16 +598,15 @@ window.PlansView = (function () {
       ? { id: t.habitId, name: '（已删除）' + t.habitId, __ghost: true } : null;
     const r = U.periodRange(t.period, t.periodKey);
     const defDeadline = r ? U.todayStr(r.end) : '';
-    // 五期轨迹：合并父+子（显示层合并，标注来源）、只记增加「时间 +增量」；
-    // 六期：合并全后代（年→季→月三层，月轨迹也进上级）；
-    // 头部 flex 布局（修标题/按钮重叠），条目与头部不再叠压
+    // 五期轨迹：只记增加「时间 +增量」；v1.3.1 内容全在母目标，轨迹=自身 log；
+    // planDescendants 兼容未迁移旧数据；头部 flex 布局（修标题/按钮重叠）
     const mergedLog = [];
     [t].concat(M.planDescendants(db, t)).forEach(function (x) {
       (x.log || []).forEach(function (l) {
         if (!l.hidden) mergedLog.push({ l: l, gid: x.id, gtitle: x.title });
       });
     });
-    mergedLog.sort(function (a, b) { return String(b.l.t) > String(a.l.t) ? 1 : -1; });
+    mergedLog.sort(function (a, b) { return String(b.l.t) > String(a.l.t) ? 1 : (String(b.l.t) < String(a.l.t) ? -1 : 0); });
     const logHTML = mergedLog.length
       ? '<div class="f-full"><div class="pl-log-head"><span class="f-label">进度轨迹</span>' +
       '<button type="button" class="btn btn-ghost btn-sm" id="pl-log-all">查看全部</button></div><div class="pl-log">' +
@@ -436,13 +634,13 @@ window.PlansView = (function () {
           return '<option value="' + U.escapeHtml(c.id) + '"' + (t.catId === c.id ? ' selected' : '') + '>' + U.escapeHtml(c.name) + '</option>';
         }).join('') + '</select></label>' +
         (t.parentId
-          ? '<div class="f-full muted small">所属上级：' + U.escapeHtml((M.planParent(db, t) || {}).title || '（已删除）') +
-          ' <button type="button" class="btn btn-ghost btn-sm" id="pl-detach">解除挂接</button></div>'
+          ? '<div class="f-full muted small">所属上级：' + U.escapeHtml((M.planParent(db, t) || {}).title || '（已删除）') + '</div>'
           : '') +
         '<label class="f-full"><span class="f-label">进度方式</span><select id="pl-mode">' +
         '<option value="percent"' + (t.mode === 'percent' ? ' selected' : '') + '>百分比（手动更新）</option>' +
         '<option value="manual"' + (t.mode === 'manual' ? ' selected' : '') + '>数值目标（如 8/20 本）</option>' +
         '<option value="checkin"' + (t.mode === 'checkin' ? ' selected' : '') + '>打卡计数（绑定习惯自动累计）</option>' +
+        '<option value="checklist"' + (t.mode === 'checklist' ? ' selected' : '') + '>逐项打卡（清单核对）</option>' +
         '</select></label>' +
         '<div id="pl-mode-rows"></div>' +
         '<label><span class="f-label">截止日（默认期末）</span><input type="date" id="pl-deadline" value="' + U.escapeHtml(isNew ? (t.deadline || defDeadline) : t.deadline) + '"></label>' +
@@ -456,25 +654,40 @@ window.PlansView = (function () {
       footerHTML: (isNew ? '' : '<button type="button" class="btn btn-ghost btn-sm" id="pl-del" style="color:#c62828">删除目标</button>') +
         '<button type="button" class="btn btn-ghost btn-sm" id="pl-split-btn">阶段</button>' +
         '<div class="flex1"></div><button type="button" class="btn btn-ghost" data-x="c">取消</button>' +
+        '<button type="button" class="btn btn-ghost" id="pl-save-split">保存并拆分</button>' +
         '<button type="button" class="btn btn-primary" data-x="s">保存</button>',
       onMount: function (w, close) {
         const modeSel = w.querySelector('#pl-mode');
         const rowsBox = w.querySelector('#pl-mode-rows');
+        // v1.3.2 逐项打卡：清单草稿（跨模式切换保留，保存时收口归一）
+        let itemsDraft = ((t.items || []).map(function (x) { return Object.assign({}, x); }));
+        function itemRowsHTML() {
+          return itemsDraft.map(function (x, i) {
+            return '<div class="tm-row">' +
+              '<input class="tm-name" data-item-text="' + i + '" value="' + U.escapeHtml(x.text) + '" placeholder="如：读完第一章">' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-item-move="up:' + i + '" title="上移">↑</button>' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-item-move="down:' + i + '" title="下移">↓</button>' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-item-del="' + i + '" title="删除该项">删除</button>' +
+              '</div>';
+          }).join('');
+        }
         function paintRows() {
           const mode = modeSel.value;
-          // 三期：有阶段的聚合目标，数值由阶段派生——相关字段只读提示，改了也不生效
-          const hasKids = M.planChildren(db, t).length > 0;
-          const aggNote = hasKids
-            ? '<p class="muted small f-full">该目标已有阶段：目标值/进度由各阶段自动汇总，此处仅编辑基本信息。</p>'
-            : '';
+          // v1.3.1：内容只存母目标——目标值/当前值恒可编辑（阶段只是观察窗，不派生）
           if (mode === 'percent') {
-            rowsBox.innerHTML = aggNote +
-              '<label><span class="f-label">初始进度 %（可超 100）</span><input type="number" id="pl-progress" min="0" value="' + (Number(t.progress) || 0) + '"' + (hasKids ? ' disabled' : '') + '></label>';
+            rowsBox.innerHTML =
+              '<label><span class="f-label">初始进度 %（可超 100）</span><input type="number" id="pl-progress" min="0" value="' + (Number(t.progress) || 0) + '"></label>';
           } else if (mode === 'manual') {
-            rowsBox.innerHTML = aggNote +
-              '<label><span class="f-label">目标值 <span class="req-star">*</span></span><input type="number" id="pl-target" min="0" value="' + (t.target || '') + '" placeholder="如 20"' + (hasKids ? ' disabled' : '') + '></label>' +
+            rowsBox.innerHTML =
+              '<label><span class="f-label">目标值 <span class="req-star">*</span></span><input type="number" id="pl-target" min="0" value="' + (t.target || '') + '" placeholder="如 20"></label>' +
               '<label><span class="f-label">单位</span><input id="pl-unit" value="' + U.escapeHtml(t.unit) + '" placeholder="本 / km / 顿"></label>' +
-              '<label><span class="f-label">当前值</span><input type="number" id="pl-current" min="0" value="' + (t.current || 0) + '"' + (hasKids ? ' disabled' : '') + '></label>';
+              '<label><span class="f-label">当前值</span><input type="number" id="pl-current" min="0" value="' + (t.current || 0) + '"></label>';
+          } else if (mode === 'checklist') {
+            // v1.3.2 逐项打卡：清单项可增删改排序，完成项在卡片/详情划掉
+            rowsBox.innerHTML =
+              '<div class="f-full"><span class="f-label">清单项（逐项确认完成）</span><div id="pl-items">' + itemRowsHTML() + '</div>' +
+              '<button type="button" class="btn btn-ghost btn-sm" id="pl-item-add">＋ 添加一项</button></div>' +
+              '<p class="muted small f-full">进度 = 已完成项 / 总项数；全部完成自动标记达成。点击卡片上的清单项即可勾选。</p>';
           } else {
             rowsBox.innerHTML = '<label><span class="f-label">关联习惯 <span class="req-star">*</span></span><select id="pl-habit">' +
               '<option value="">请选择习惯</option>' +
@@ -483,12 +696,50 @@ window.PlansView = (function () {
                 return '<option value="' + U.escapeHtml(h.id) + '"' + (t.habitId === h.id ? ' selected' : '') + '>' + U.escapeHtml(h.name) + '</option>';
               }).join('') + '</select></label>' +
               '<label><span class="f-label">目标次数 <span class="req-star">*</span></span><input type="number" id="pl-target" min="1" value="' + (t.target || '') + '" placeholder="如 20"></label>' +
+              '<label><span class="f-label">单位</span><input id="pl-unit" value="' + U.escapeHtml(t.unit || '次') + '" placeholder="次 / 个 / 天"></label>' +
               '<label><span class="f-label">手动补充基值（选填，与打卡叠加）</span><input type="number" id="pl-base" min="0" value="' + (t.current || 0) + '"></label>' +
               '<p class="muted small f-full">进度 = 基值 + 本期内该习惯打卡数自动累计（打卡型按天、计次型按次）。</p>';
           }
         }
         paintRows();
         modeSel.addEventListener('change', paintRows);
+        // 清单行编辑委托（v1.3.2）：改文本/增删/排序即时归草稿
+        rowsBox.addEventListener('input', function (e) {
+          const ti = e.target.closest('[data-item-text]');
+          if (!ti) return;
+          const i = Number(ti.getAttribute('data-item-text'));
+          if (itemsDraft[i]) itemsDraft[i].text = ti.value;
+        });
+        rowsBox.addEventListener('click', function (e) {
+          const t2 = e.target;
+          if (t2.closest('#pl-item-add')) {
+            itemsDraft.push({ id: U.uid(), text: '', done: false });
+            const box = w.querySelector('#pl-items');
+            if (box) {
+              box.innerHTML = itemRowsHTML();
+              const inputs = box.querySelectorAll('[data-item-text]');
+              if (inputs.length) inputs[inputs.length - 1].focus();
+            }
+            return;
+          }
+          const mv = t2.closest('[data-item-move]');
+          if (mv) {
+            const parts = mv.getAttribute('data-item-move').split(':');
+            const i = Number(parts[1]), j = i + (parts[0] === 'up' ? -1 : 1);
+            if (j >= 0 && j < itemsDraft.length) {
+              const tmp = itemsDraft[i]; itemsDraft[i] = itemsDraft[j]; itemsDraft[j] = tmp;
+              const box = w.querySelector('#pl-items');
+              if (box) box.innerHTML = itemRowsHTML();
+            }
+            return;
+          }
+          const del = t2.closest('[data-item-del]');
+          if (del) {
+            itemsDraft.splice(Number(del.getAttribute('data-item-del')), 1);
+            const box = w.querySelector('#pl-items');
+            if (box) box.innerHTML = itemRowsHTML();
+          }
+        });
         w.querySelector('[data-x=c]').addEventListener('click', close);
         // 二期：删除/阶段入口收进编辑器（卡片只留主操作+编辑）
         const delBtn = w.querySelector('#pl-del');
@@ -508,19 +759,16 @@ window.PlansView = (function () {
           close();
           setTimeout(function () { openSplit(root, findGoal(t.id) || t); }, 80);
         });
-        const detachBtn = w.querySelector('#pl-detach');
-        if (detachBtn) detachBtn.addEventListener('click', function () {
-          // 解挂并折入父基值（父总数不掉）；完成后重开编辑器刷新
-          S.detachStage(t.id).then(function () {
-            close();
-            UI.toast('已解除挂接，累计进度折入上级', 'success');
-            render(root);
-          }).catch(function (e) { UI.toast('解除失败：' + ((e && e.message) || e), 'error'); });
-        });
         const logAllBtn = w.querySelector('#pl-log-all');
         if (logAllBtn) logAllBtn.addEventListener('click', function () {
           close();
           setTimeout(function () { openGoalDetail(root, findGoal(t.id) || t); }, 80); // 五期：详情弹窗（含完整轨迹）
+        });
+        // 保存并拆分（v1.3.1：创建阶段即可拆分）——同一保存链，成功后开阶段管理
+        let afterSaveSplit = false;
+        w.querySelector('#pl-save-split').addEventListener('click', function () {
+          afterSaveSplit = true;
+          w.querySelector('[data-x=s]').click();
         });
         w.querySelector('[data-x=s]').addEventListener('click', function () {
           const sBtn = this;
@@ -542,14 +790,21 @@ window.PlansView = (function () {
             deadline: w.querySelector('#pl-deadline').value || '',
             status: w.querySelector('#pl-status').value
           });
+          // 保存分支：按模式互斥清零他模式字段，校验失败 toast 后 return（rec 不落库）
           if (mode === 'percent') {
             rec.progress = Math.max(0, Number((w.querySelector('#pl-progress') || {}).value) || 0); // 只钳下限（二期）
-            rec.target = 0; rec.current = 0; rec.unit = '';
+            rec.target = 0; rec.current = 0; rec.unit = ''; // items 保留（模式互转不丢清单，v1.3.2 试用修正）
+          } else if (mode === 'checklist') {
+            // v1.3.2 逐项打卡：进度由清单派生（planProgress），不落 target/current
+            rec.items = itemsDraft
+              .filter(function (x) { return String(x.text || '').trim(); })
+              .map(function (x) { return { id: x.id || U.uid(), text: String(x.text).trim(), done: !!x.done }; });
+            if (!rec.items.length) { UI.toast('请至少添加一个清单项', 'error'); return; }
+            rec.target = 0; rec.current = 0; rec.unit = ''; rec.progress = 0;
           } else {
             const tv = Number((w.querySelector('#pl-target') || {}).value) || 0;
-            const aggNow = M.planChildren(db, rec).length > 0;
-            if (tv <= 0 && !aggNow) { UI.toast('请填写目标值', 'error'); return; } // 聚合卡目标值派生，不校验
-            rec.target = aggNow ? (t.target || 0) : tv;
+            if (tv <= 0) { UI.toast('请填写目标值', 'error'); return; }
+            rec.target = tv; // items 保留（模式互转不丢清单）
             if (mode === 'manual') {
               rec.current = Math.max(0, Number((w.querySelector('#pl-current') || {}).value) || 0);
               rec.unit = (w.querySelector('#pl-unit') || {}).value || '';
@@ -560,7 +815,7 @@ window.PlansView = (function () {
               rec.habitId = hv || t.habitId || '';
               if (!rec.habitId) { UI.toast('请选择关联习惯', 'error'); return; }
               rec.current = Math.max(0, Number((w.querySelector('#pl-base') || {}).value) || 0); // 手动基值（打卡自动叠加）
-              rec.unit = '次';
+              rec.unit = (w.querySelector('#pl-unit') || {}).value.trim() || '次'; // v1.3.2 打卡单位可自定义（默认次）
               rec.progress = 0;
             }
           }
@@ -582,28 +837,32 @@ window.PlansView = (function () {
           S.savePlan(rec, logEntry).then(function () {
             close();
             UI.toast(isNew ? '目标已添加' : '已保存', 'success');
-            render(root);
+            if (afterSaveSplit) {
+              // 保存并拆分：直接进阶段管理（创建阶段即可拆分）
+              setTimeout(function () { openSplit(root, findGoal(rec.id) || rec); }, 80);
+            } else {
+              render(root);
+            }
           }).catch(function (e) { UI.loadingBtn(sBtn, false); UI.toast('保存失败：' + ((e && e.message) || e), 'error'); });
         });
       }
     });
   }
 
-  /* ---------- 更新进度 ---------- */
+  /* ---------- 更新进度 ----------
+     只记「增加」：净增量 inc>0 才写轨迹条目（减少/持平不留痕）；记录时间可改 = 补录。
+     percent 改 progress；manual/checkin 改 current（checkin 的 current=手动基值，打卡数实时推导不落盘）。 */
   function openProgress(root, g) {
     const db = S.getDB();
     const p = M.planProgress(db, g);
-    const isAgg = M.planChildren(db, g).length > 0; // 聚合卡（有阶段）：编辑的是基值而非合计
+    // v1.3.1：内容只存母目标——更新进度直接改目标值本身
     let rows = '';
     if (g.mode === 'percent') {
       rows = '<label><span class="f-label">进度 %（可超 100）</span><input type="number" id="pg-val" min="0" value="' + Math.round(p.pct) + '"></label>';
     } else if (g.mode === 'manual') {
-      rows = isAgg
-        ? '<p class="muted small">阶段合计 ' + U.escapeHtml(p.text) + '（基值 + Σ阶段自动汇总）</p>' +
-        '<label><span class="f-label">调整基值（加在阶段之和上）</span><input type="number" id="pg-val" min="0" value="' + (Number(g.current) || 0) + '"></label>'
-        : '<label><span class="f-label">当前值（目标 ' + g.target + ' ' + U.escapeHtml(g.unit || '') + '）</span><input type="number" id="pg-val" min="0" value="' + p.current + '"></label>';
+      rows = '<label><span class="f-label">当前值（目标 ' + g.target + ' ' + U.escapeHtml(g.unit || '') + '）</span><input type="number" id="pg-val" min="0" value="' + p.current + '"></label>';
     } else {
-      rows = '<p class="muted small">打卡目标进度由打卡自动累计（当前 ' + U.escapeHtml(p.text) + '，其中打卡 ' + p.habitCount + ' 次）。</p>' +
+      rows = '<p class="muted small">打卡目标进度由打卡自动累计（当前 ' + U.escapeHtml(p.text) + '，其中打卡 ' + p.habitCount + ' ' + U.escapeHtml(p.unit || '次') + '）。</p>' +
         '<label><span class="f-label">手动补充基值（与打卡叠加）</span><input type="number" id="pg-val" min="0" value="' + (Number(g.current) || 0) + '"></label>';
     }
     UI.modal({
@@ -642,6 +901,114 @@ window.PlansView = (function () {
               render(root);
             })
             .catch(function (e) { UI.loadingBtn(sBtn, false); UI.toast('保存失败：' + ((e && e.message) || e), 'error'); });
+        });
+      }
+    });
+  }
+
+  /* ---------- 阶段进度（v1.3.1 观察视图）：更新=往母目标记一条带窗口时间的轨迹 ----------
+     增量直接加在母目标 progress/current 上（阶段不持有内容，窗口只做汇总观察）；
+     默认记录时间：在窗口内=当前时刻，否则窗口末日 12:00（补录合理默认） */
+  function openStageProgress(root, s, g) {
+    const db = S.getDB();
+    const kp = M.planStageProgress(db, g, s);
+    const r = U.periodRange(s.period, s.periodKey);
+    // 默认记录时间：现在落在窗口内→当前时刻；否则窗口末日 12:00（补录合理默认）
+    const today = U.todayStr();
+    let defT = localNowInput();
+    if (r) {
+      const inWin = today >= U.todayStr(r.start) && today <= U.todayStr(r.end);
+      if (!inWin) defT = U.todayStr(r.end) + 'T12:00';
+    }
+    const label = s.title || U.periodShort(s.period, s.periodKey);
+    UI.modal({
+      title: '更新进度 · ' + label, width: 420, formGuard: true,
+      bodyHTML: '<div class="form-grid">' +
+        '<p class="muted small f-full">窗口实际 ' + U.escapeHtml(kp.text) + '——记录一条<b>增量</b>并计入母目标「' + U.escapeHtml(g.title) + '」</p>' +
+        '<label><span class="f-label">增量（&gt;0 记入轨迹）</span><input type="number" id="pg-val" min="0" step="any" value="1"></label>' +
+        '<label><span class="f-label">记录时间（默认窗口内当前）</span><input type="datetime-local" id="pg-time" value="' + U.escapeHtml(defT) + '"></label>' +
+        '<label class="f-full"><span class="f-label">备注（选填）</span><input id="pg-note" placeholder="如：本周读完第 3 本"></label></div>',
+      footerHTML: '<div class="flex1"></div><button type="button" class="btn btn-ghost" data-x="c">取消</button>' +
+        '<button type="button" class="btn btn-primary" data-x="s">保存</button>',
+      onMount: function (w, close) {
+        w.querySelector('[data-x=c]').addEventListener('click', close);
+        w.querySelector('[data-x=s]').addEventListener('click', function () {
+          const sBtn = this;
+          if (sBtn.disabled) return; // 防重
+          const v = Number(w.querySelector('#pg-val').value);
+          if (isNaN(v) || v <= 0) { UI.toast('请输入大于 0 的增量', 'error'); return; }
+          const tInp = (w.querySelector('#pg-time') || {}).value || '';
+          const logT = tInp ? (tInp.length === 16 ? tInp + ':00' : tInp) : '';
+          const note = w.querySelector('#pg-note').value.trim();
+          const live = findGoal(g.id) || g;
+          const rec = Object.assign({}, live);
+          if (live.mode === 'percent') rec.progress = Math.max(0, (Number(live.progress) || 0) + v);
+          else rec.current = (Number(live.current) || 0) + v;
+          const np = M.planProgress(S.getDB(), rec);
+          const done = maybeAutoDone(rec, np);
+          rec.updatedAt = Date.now();
+          UI.loadingBtn(sBtn, true);
+          S.savePlan(rec, { t: logT, value: v, note: note, auto: false })
+            .then(function () {
+              close();
+              UI.toast(done ? '已达成目标 🎉' : '进度已更新', 'success');
+              render(root);
+            })
+            .catch(function (e) { UI.loadingBtn(sBtn, false); UI.toast('保存失败：' + ((e && e.message) || e), 'error'); });
+        });
+      }
+    });
+  }
+
+  /* ---------- 阶段编辑（v1.3.1）：标题/计划值 + 移除观察（内容不动） ----------
+     移除=removeStage 级联删子阶段（v1.3.2 递归），弹窗文案「连同 N 个子阶段一并移除」就是这个级联 */
+  function openStageEdit(root, s) {
+    const db = S.getDB();
+    const g = findGoal(s.goalId);
+    const kp = M.planStageProgress(db, g || {}, s);
+    const subN = M.planSubStages(db, s.id).length; // v1.3.2 嵌套：移除级联提示
+    UI.modal({
+      title: '编辑阶段 · ' + (s.title || U.periodShort(s.period, s.periodKey)), width: 420, formGuard: true,
+      bodyHTML: '<div class="form-grid">' +
+        '<p class="muted small f-full">窗口 ' + U.escapeHtml(U.periodLabel(s.period, s.periodKey)) + '，实际 ' + U.escapeHtml(kp.text) + '</p>' +
+        '<label class="f-full"><span class="f-label">阶段名称</span><input id="st-title" value="' + U.escapeHtml(s.title || '') + '" placeholder="如：第一季度冲刺"></label>' +
+        '<label><span class="f-label">计划值（观察用）</span><input type="number" id="st-target" min="0" step="any" value="' + (Number(s.target) || 0) + '"></label>' +
+        '</div>' +
+        '<p class="muted small" style="margin-top:8px">移除阶段只是取消观察窗口——进度与轨迹仍留在母目标' + (subN ? '；将连同 ' + subN + ' 个子阶段一并移除' : '') + '。</p>',
+      footerHTML: '<button type="button" class="btn btn-ghost btn-sm" id="st-split-sub">拆分子阶段</button>' +
+        '<button type="button" class="btn btn-ghost btn-sm" id="st-del" style="color:#c62828">移除阶段</button>' +
+        '<div class="flex1"></div><button type="button" class="btn btn-ghost" data-x="c">取消</button>' +
+        '<button type="button" class="btn btn-primary" data-x="s">保存</button>',
+      onMount: function (w, close) {
+        w.querySelector('[data-x=c]').addEventListener('click', close);
+        w.querySelector('#st-split-sub').addEventListener('click', function () {
+          close();
+          if (g) openSplit(root, g, s);
+        });
+        w.querySelector('#st-del').addEventListener('click', function () {
+          UI.confirmDialog('移除阶段', '移除后该观察窗口消失，进度与轨迹仍保留在母目标' + (subN ? '；连同 ' + subN + ' 个子阶段一并移除' : '')).then(function (ok) {
+            if (!ok) return;
+            S.removeStage(s.id).then(function () {
+              close();
+              UI.toast('已移除阶段（内容保留在母目标）', 'success');
+              render(root);
+            }).catch(function (e) { UI.toast('移除失败：' + ((e && e.message) || e), 'error'); });
+          });
+        });
+        w.querySelector('[data-x=s]').addEventListener('click', function () {
+          const sBtn = this;
+          if (sBtn.disabled) return;
+          const rec = Object.assign({}, s, {
+            title: w.querySelector('#st-title').value.trim(),
+            target: Math.max(0, Number(w.querySelector('#st-target').value) || 0),
+            updatedAt: Date.now()
+          });
+          UI.loadingBtn(sBtn, true);
+          S.saveStage(rec).then(function () {
+            close();
+            UI.toast('阶段已保存', 'success');
+            render(root);
+          }).catch(function (e) { UI.loadingBtn(sBtn, false); UI.toast('保存失败：' + ((e && e.message) || e), 'error'); });
         });
       }
     });
@@ -731,8 +1098,17 @@ window.PlansView = (function () {
     });
   }
 
-  /* ---------- 阶段管理（二期重排）：拆分（整数均分+继承打卡）+ 挂接 + 阶段清单（行内改） ---------- */
+  /* ---------- 阶段管理（二期重排）：拆分（整数均分+继承打卡）+ 挂接 + 阶段清单（行内改） ----------
+     openSplit 泛化（v1.3.2 嵌套拆分）——改它注意：
+     - parentStage 缺省=目标级拆分（列顶层阶段 + 挂接候选）；给定=在该阶段窗内拆子阶段（层级收纳，无挂接区）
+     - 多维拆分：层级勾选（data-st-level）→ 生成行（stageKeys 跳过已拆窗口防重复）→「创建阶段」按粗到细
+       串行落库，新窗经 planNestStage 自动归级（同批季+月一起拆时，月自动挂到刚建的季下）
+     - 防重复两道：生成时排除已存在窗口；创建前再用 exist 映射兜底一次
+     - 级联语义：挂接=attachAsStage（内容并入母目标→转阶段→删原目标）；一键取消=cancelStages（只删视图，
+       内容仍留母目标）；移除=removeStage（连同子阶段递归删）——三者都只动视图/归属，不丢进度与轨迹
+     - 挂接候选过滤：排除自身、已挂者（id 已成阶段）、祖先（防环）、同窗目标 */
   const PERIOD_ORDER = ['year', 'quarter', 'month', 'week', 'day'];
+  const PERIOD_NAME = { year: '年', quarter: '季', month: '月', week: '周', day: '日' };
   function splitTargets(total, n) {
     // 整数均分、余数摊前段（二期）：50→13/13/12/12；非整数目标保留 2 位小数同规则
     if (n <= 0) return [];
@@ -750,41 +1126,60 @@ window.PlansView = (function () {
     }
     return out;
   }
-  function openSplit(root, g) {
+  function openSplit(root, g, parentStage) {
+    // v1.3.2 嵌套拆分：parentStage 给定时=在该阶段窗内拆子阶段（层级收纳），缺省=目标级拆分
     const db = S.getDB();
-    const kids = M.planChildren(db, g);
-    const lower = PERIOD_ORDER.slice(PERIOD_ORDER.indexOf(g.period) + 1);
-    // 生成某低档期次在父窗口内的全部期次键
+    const stages = parentStage ? M.planSubStages(db, parentStage.id) : M.planStages(db, g.id);
+    const basePeriod = parentStage ? parentStage.period : g.period;
+    const baseKey = parentStage ? parentStage.periodKey : g.periodKey;
+    const baseTitle = parentStage ? (parentStage.title || U.periodShort(parentStage.period, parentStage.periodKey)) : g.title;
+    const baseTarget = parentStage ? (Number(parentStage.target) || 0) : (Number(g.target) || 0);
+    const lower = PERIOD_ORDER.slice(PERIOD_ORDER.indexOf(basePeriod) + 1);
+    // 生成某低档期次在父窗口内的全部期次键（跳过已有阶段——防重复拆分）。
+    // 注意：判界只挡 kr.start > r.end，首/末期次窗口可与父窗口部分重叠（如月拆周时跨月的周），
+    // 观察值按各自窗口独立汇总，属既定语义
     function stageKeys(stagePeriod) {
-      const r = U.periodRange(g.period, g.periodKey);
+      const r = U.periodRange(basePeriod, baseKey);
       if (!r) return [];
+      const exist = {};
+      M.planStages(db, g.id).forEach(function (s) { exist[s.period + '|' + s.periodKey] = true; });
       const keys = [];
       let k = U.periodKeyOf(stagePeriod, r.start);
       let guard = 0;
-      while (guard++ < 80) { // 年→周 52 期、月→日 31 期都能生成全（三期：原 20 截断）
+      while (guard++ < 80) {
         const kr = U.periodRange(stagePeriod, k);
         if (!kr || kr.start > r.end) break;
-        keys.push(k);
+        if (!exist[stagePeriod + '|' + k]) keys.push(k);
         k = U.shiftPeriodKey(stagePeriod, k, 1);
       }
       return keys;
     }
-    function genRowsHTML(stagePeriod) {
-      const keys = stageKeys(stagePeriod);
-      if (!keys.length) return '<p class="muted small">该档没有可拆期次</p>';
-      const tvs = splitTargets(g.target, keys.length);
-      return '<div class="st-head muted small"><span>期次</span><span>阶段名称</span>' +
-        (g.mode === 'percent' ? '' : '<span>目标值</span>') + '</div>' +
-        keys.map(function (k, i) {
-          return '<div class="tm-row st-row">' +
-            '<span class="st-key">' + U.escapeHtml(U.periodShort(stagePeriod, k)) + '</span>' +
-            '<input class="tm-name" data-st-title="' + U.escapeHtml(k) + '" value="' + U.escapeHtml(g.title + ' · ' + U.periodShort(stagePeriod, k)) + '">' +
-            (g.mode === 'percent' ? '' : '<input type="number" class="tm-name st-target" data-st-target="' + U.escapeHtml(k) + '" value="' + tvs[i] + '" min="0">') +
-            '</div>';
-        }).join('');
+    // v1.3.2 多维拆分：可多选层级一次生成（每层一组行，data-st-level 标记层级）
+    function genRowsHTML(levels) {
+      const groups = levels.map(function (lv) {
+        const keys = stageKeys(lv);
+        if (!keys.length) {
+          return '<div class="st-group"><div class="muted small" style="margin-top:6px;font-weight:600">' +
+            U.escapeHtml(PERIOD_NAME[lv]) + '度</div><p class="muted small">全部期次已拆分</p></div>';
+        }
+        const tvs = splitTargets(baseTarget, keys.length);
+        return '<div class="st-group"><div class="muted small" style="margin-top:6px;font-weight:600">' +
+          U.escapeHtml(PERIOD_NAME[lv]) + '度</div>' +
+          '<div class="st-head muted small"><span>期次</span><span>阶段名称</span>' +
+          '<span>计划值</span></div>' +
+          keys.map(function (k, i) {
+            return '<div class="tm-row st-row">' +
+              '<span class="st-key">' + U.escapeHtml(U.periodShort(lv, k)) + '</span>' +
+              '<input class="tm-name" data-st-title="' + U.escapeHtml(k) + '" data-st-level="' + lv + '" value="' + U.escapeHtml(baseTitle + ' · ' + U.periodShort(lv, k)) + '">' +
+              '<input type="number" class="tm-name st-target" data-st-target="' + U.escapeHtml(lv + '|' + k) + '" value="' + tvs[i] + '" min="0">' +
+              '</div>';
+          }).join('') + '</div>';
+      });
+      if (!levels.length) return '<p class="muted small">请先勾选要拆分的层级</p>';
+      return groups.join('');
     }
-    // 挂接候选：非自身/非祖先后代/非已挂本目标
-    function isAncestorOf(a, b) { // a 是 b 的祖先？
+    // 挂接候选：排除自身、已挂者、祖先（防环）
+    function isAncestorOf(a, b) {
       let w = b, guard = 0;
       while (w && w.parentId && guard++ < 50) {
         if (w.parentId === a.id) return true;
@@ -792,68 +1187,93 @@ window.PlansView = (function () {
       }
       return false;
     }
+    const existStageGoal = {};
+    stages.forEach(function (s) { existStageGoal[s.id] = true; });
     const cand = (((db.plans || {}).goals) || []).filter(function (x) {
-      return x.id !== g.id && x.parentId !== g.id && !isAncestorOf(x, g);
+      // 逐项打卡目标不参与挂接（清单项无窗口归属，挂接会吞掉清单）（v1.3.2 试用修正）
+      return x.id !== g.id && x.mode !== 'checklist' && !existStageGoal[x.id] && !isAncestorOf(x, g) &&
+        !stages.some(function (s) { return s.period === x.period && s.periodKey === x.periodKey; });
     });
-    function kidsHTML() {
-      if (!kids.length) return '';
-      return '<h4 class="detail-sub">当前阶段（' + kids.length + '）</h4>' +
-        '<div class="st-list">' + kids.map(function (k) {
-          const kp = M.planProgress(db, k);
+    function stagesHTML() {
+      if (!stages.length) return '';
+      return '<h4 class="detail-sub">当前阶段（' + stages.length + '）</h4>' +
+        '<div class="st-list">' + stages.map(function (k) {
+          const kp = M.planStageProgress(db, g, k);
           return '<div class="st-item">' +
-            '<button type="button" class="st-jump" data-st-jump="' + U.escapeHtml(k.id) + '" title="跳到该阶段">' +
+            '<button type="button" class="st-jump" data-st-jump="' + U.escapeHtml(k.id) + '" title="跳到该窗口">' +
             '<span class="pl-stage-k">' + U.escapeHtml(U.periodShort(k.period, k.periodKey)) + '</span></button>' +
-            '<span class="st-title">' + U.escapeHtml(k.title) + '</span>' +
+            '<span class="st-title">' + U.escapeHtml(k.title || U.periodShort(k.period, k.periodKey)) + '</span>' +
             '<span class="pl-stage-bar st-bar"><span class="pl-stage-fill" style="width:' + Math.max(0, Math.min(100, kp.pct)) + '%"></span></span>' +
             '<span class="muted small st-val">' + U.escapeHtml(kp.text) + '</span>' +
-            (k.mode === 'percent' ? '' : '<input type="number" class="st-edit" data-st-edit="' + U.escapeHtml(k.id) + '" value="' + (Number(k.target) || 0) + '" min="0" title="阶段目标值，改动即时保存">') +
-            '<button type="button" class="btn btn-ghost btn-sm" data-st-detach="' + U.escapeHtml(k.id) + '">解除</button>' +
+            '<input type="number" class="st-edit" data-st-edit="' + U.escapeHtml(k.id) + '" value="' + (Number(k.target) || 0) + '" min="0" title="阶段计划值，改动即时保存">' +
+            '<button type="button" class="btn btn-ghost btn-sm" data-st-detach="' + U.escapeHtml(k.id) + '">移除</button>' +
             '</div>';
         }).join('') + '</div>' +
-        '<p class="muted small" style="margin-top:4px">目标值即时保存；解除=转独立目标（累计折入本目标基值）。本目标合计 = 基值 + 各阶段之和。</p>';
+        '<p class="muted small" style="margin-top:4px">阶段只是母目标轨迹的时间窗观察视图——移除/取消拆分只删视图，进度与轨迹不动。</p>';
     }
     const splitSection = lower.length
-      ? '<h4 class="detail-sub">拆分到低阶段（自动汇总进度；打卡型阶段继承习惯绑定，打卡自动落当天所在阶段）</h4>' +
-      '<div class="tm-new-row">' +
-      '<select id="st-period">' + lower.map(function (p) {
-        return '<option value="' + p + '">' + ({ year: '年', quarter: '季', month: '月', week: '周', day: '日' })[p] + '度阶段</option>';
-      }).join('') + '</select>' +
+      ? '<h4 class="detail-sub">拆分到低阶段（观察视图；可多选层级一次拆多层，打卡自动落当天所在窗口）</h4>' +
+      '<div class="tm-new-row" id="st-levels">' + lower.map(function (p, i) {
+        return '<label style="cursor:pointer;white-space:nowrap"><input type="checkbox" data-st-level="' + p + '"' +
+          (i === 0 ? ' checked' : '') + '> ' + U.escapeHtml(PERIOD_NAME[p]) + '度</label>';
+      }).join('') +
       '<button type="button" class="btn btn-ghost btn-sm" data-x="gen">生成</button></div>' +
       '<div id="st-rows"></div>' +
       '<button type="button" class="btn btn-primary btn-sm" data-x="create" style="margin-top:10px">创建阶段</button>'
       : '<p class="muted small">日度目标已是最细粒度，只能挂接已有目标。</p>';
     UI.modal({
-      title: '阶段管理 · ' + g.title, width: 640,
-      bodyHTML: kidsHTML() +
+      title: (parentStage ? '拆分子阶段 · ' : '阶段管理 · ') + baseTitle, width: 640,
+      bodyHTML: stagesHTML() +
+        (stages.length ? '<div style="margin-top:10px"><button type="button" class="btn btn-ghost btn-sm" id="st-cancel-all" style="color:#c62828">' +
+          (parentStage ? '一键取消本阶段拆分' : '一键取消全部拆分') + '</button> <span class="muted small">内容仍存在于母目标</span></div>' : '') +
         splitSection +
-        '<h4 class="detail-sub" style="margin-top:18px">挂接已有目标为阶段（低级计划并入本目标）</h4>' +
-        '<div id="st-cand">' + (cand.length
-          ? cand.map(function (x) {
-            const xp = M.planProgress(db, x);
-            return '<label class="tm-row"><input type="checkbox" data-st-cand="' + U.escapeHtml(x.id) + '">' +
-              '<span class="muted small" style="width:56px">' + U.escapeHtml(U.periodShort(x.period, x.periodKey)) + '</span>' +
-              '<span class="flex1">' + U.escapeHtml(x.title) + '</span>' +
-              '<span class="muted small">' + U.escapeHtml(xp.text) + '</span></label>';
-          }).join('')
-          : '<p class="muted small">暂无可挂接目标</p>') + '</div>' +
-        (cand.length ? '<button type="button" class="btn btn-primary btn-sm" data-x="attach" style="margin-top:8px">挂接所选</button>' : ''),
+        (parentStage ? '' :
+          '<h4 class="detail-sub" style="margin-top:18px">挂接已有目标为阶段（内容并入本目标后转为观察窗）</h4>' +
+          '<div id="st-cand">' + (cand.length
+            ? cand.map(function (x) {
+              const xp = M.planProgress(db, x);
+              return '<label class="tm-row"><input type="checkbox" data-st-cand="' + U.escapeHtml(x.id) + '">' +
+                '<span class="muted small" style="width:56px">' + U.escapeHtml(U.periodShort(x.period, x.periodKey)) + '</span>' +
+                '<span class="flex1">' + U.escapeHtml(x.title) + '</span>' +
+                '<span class="muted small">' + U.escapeHtml(xp.text) + '</span></label>';
+            }).join('')
+            : '<p class="muted small">暂无可挂接目标</p>') + '</div>' +
+          (cand.length ? '<p class="muted small" style="margin-top:4px">挂接=先合并内容进本目标再转阶段视图（原目标删除，内容不丢）</p>' +
+            '<button type="button" class="btn btn-primary btn-sm" data-x="attach" style="margin-top:8px">挂接所选</button>' : '')),
       footerHTML: '<div class="flex1"></div><button type="button" class="btn btn-primary" data-x="c">完成</button>',
       onMount: function (w, close) {
         const rowsBox = w.querySelector('#st-rows');
-        const perSel = w.querySelector('#st-period');
-        if (perSel) {
-          rowsBox.innerHTML = genRowsHTML(perSel.value);
-          perSel.addEventListener('change', function () { rowsBox.innerHTML = genRowsHTML(perSel.value); });
+        function levelsOf() {
+          return Array.from(w.querySelectorAll('[data-st-level]:checked')).map(function (c) { return c.getAttribute('data-st-level'); })
+            .sort(function (a, b) { return PERIOD_ORDER.indexOf(a) - PERIOD_ORDER.indexOf(b); });
         }
-        // 阶段目标值行内改（二期）：change 即存 → 父合计自动回流
+        const levelsBox = w.querySelector('#st-levels');
+        if (levelsBox) {
+          rowsBox.innerHTML = genRowsHTML(levelsOf());
+          levelsBox.addEventListener('change', function () { rowsBox.innerHTML = genRowsHTML(levelsOf()); });
+        }
+        const cancelAll = w.querySelector('#st-cancel-all');
+        if (cancelAll) cancelAll.addEventListener('click', function () {
+          UI.confirmDialog(parentStage ? '一键取消本阶段拆分' : '一键取消拆分',
+            parentStage ? '删除本阶段下全部子阶段视图——进度与轨迹仍完整保留在母目标' : '删除全部阶段视图——进度与轨迹仍完整保留在母目标'
+          ).then(function (ok) {
+            if (!ok) return;
+            S.cancelStages(g.id, parentStage ? parentStage.id : undefined).then(function () {
+              close();
+              UI.toast('已取消拆分（内容保留在母目标）', 'success');
+              render(root);
+            }).catch(function (err) { UI.toast('操作失败：' + ((err && err.message) || err), 'error'); });
+          });
+        });
+        // 阶段计划值行内改：change 即存（观察视图，不回流母目标）
         w.addEventListener('change', function (e) {
           const ed = e.target.closest('[data-st-edit]');
           if (!ed) return;
-          const kid = findGoal(ed.getAttribute('data-st-edit'));
-          if (!kid) return;
+          const st = findStage(ed.getAttribute('data-st-edit'));
+          if (!st) return;
           const val = Math.max(0, Number(ed.value) || 0);
-          S.savePlan(Object.assign({}, kid, { target: val, updatedAt: Date.now() })).then(function () {
-            UI.toast('阶段目标值已保存', 'success');
+          S.saveStage(Object.assign({}, st, { target: val, updatedAt: Date.now() })).then(function () {
+            UI.toast('阶段计划值已保存', 'success');
             render(root);
           }).catch(function (err) { UI.toast('保存失败：' + ((err && err.message) || err), 'error'); });
         });
@@ -861,62 +1281,87 @@ window.PlansView = (function () {
           const t = e.target;
           const jump = t.closest('[data-st-jump]');
           if (jump) {
-            const kg = findGoal(jump.getAttribute('data-st-jump'));
-            if (kg) {
+            const ks = findStage(jump.getAttribute('data-st-jump'));
+            if (ks) {
               close();
-              goto(kg.period, kg.periodKey);
+              goto(ks.period, ks.periodKey);
               render(root);
             }
             return;
           }
-          if (t.closest('[data-x=gen]') && perSel) {
-            rowsBox.innerHTML = genRowsHTML(perSel.value);
+          if (t.closest('[data-x=gen]') && levelsBox) {
+            rowsBox.innerHTML = genRowsHTML(levelsOf());
+            if (!rowsBox.querySelector('[data-st-title]')) UI.toast('该档期次已全部拆分（不重复拆解）', 'info');
           } else if (t.closest('[data-x=create]')) {
-            const stagePeriod = perSel.value;
             const rows = Array.from(rowsBox.querySelectorAll('[data-st-title]'));
             if (!rows.length) { UI.toast('请先生成阶段', 'error'); return; }
-            // 二期：阶段继承父目标 mode+habitId（打卡自动落当天所在阶段，父聚合不直记防双计）
-            const jobs = rows.map(function (row) {
+            // 防重复：已存在的窗口跳过（生成行本就排除了，这里再兜底一次）
+            const exist = {};
+            M.planStages(S.getDB(), g.id).forEach(function (s) { exist[s.period + '|' + s.periodKey] = true; });
+            const plan = [];
+            rows.forEach(function (row) {
+              const stagePeriod = row.getAttribute('data-st-level');
               const k = row.getAttribute('data-st-title');
-              const target = Number((rowsBox.querySelector('[data-st-target="' + k + '"]') || {}).value) || 0;
-              return S.savePlan({
-                id: U.uid(), title: row.value.trim() || (g.title + ' · ' + k),
-                note: '', catId: g.catId || '', parentId: g.id,
-                period: stagePeriod, periodKey: k,
-                mode: g.mode, progress: 0, target: target, unit: g.unit || '', current: 0,
-                habitId: g.habitId || '', deadline: '', status: 'active', log: [],
-                createdAt: Date.now(), updatedAt: Date.now()
+              if (exist[stagePeriod + '|' + k]) return;
+              const target = Number((rowsBox.querySelector('[data-st-target="' + stagePeriod + '|' + k + '"]') || {}).value) || 0;
+              plan.push({
+                stagePeriod: stagePeriod, k: k, target: target,
+                title: row.value.trim() || (baseTitle + ' · ' + U.periodShort(stagePeriod, k))
               });
             });
-            Promise.all(jobs).then(function () {
-              // 六期：季/月混挂自动嵌套（月进所属季，全链同步防双计）
-              return S.renestStages(g.id);
-            }).then(function () {
+            if (!plan.length) { UI.toast('所选期次均已拆分', 'error'); return; }
+            // v1.3.2 多维拆分：按层级从粗到细串行落库——浅窗先建，细窗经「最窄包含窗」自动归级
+            // （同批季+月一起拆时，月自动挂到刚建的季下）
+            plan.sort(function (a, b) { return PERIOD_ORDER.indexOf(a.stagePeriod) - PERIOD_ORDER.indexOf(b.stagePeriod); });
+            plan.reduce(function (chain, item) {
+              return chain.then(function () {
+                const within = parentStage ? { period: parentStage.period, periodKey: parentStage.periodKey } : undefined;
+                const nest = M.planNestStage(S.getDB(), g.id, item.stagePeriod, item.k, within);
+                return S.saveStage({
+                  id: U.uid(), goalId: g.id,
+                  parentStageId: nest || (parentStage ? parentStage.id : ''),
+                  period: item.stagePeriod, periodKey: item.k,
+                  title: item.title, target: item.target, createdAt: Date.now(), updatedAt: Date.now()
+                });
+              });
+            }, Promise.resolve()).then(function () {
               close();
-              UI.toast('已创建 ' + rows.length + ' 个阶段，进度自动汇总', 'success');
+              UI.toast('已创建 ' + plan.length + ' 个观察阶段', 'success');
               render(root);
-            }).catch(function (err) { UI.toast('创建失败：' + ((err && err.message) || err), 'error'); });
+            }).catch(function (err) {
+              // 中途失败：已建阶段独立落盘保留，明示数量防误判全失败（v1.3.2 试用修正）
+              const doneN = plan.filter(function (it) {
+                return M.planStages(S.getDB(), g.id).some(function (s) { return s.period === it.stagePeriod && s.periodKey === it.k; });
+              }).length;
+              UI.toast(doneN ? ('创建中断：已建 ' + doneN + ' 个，其余失败——' + ((err && err.message) || err)) : ('创建失败：' + ((err && err.message) || err)), 'error');
+            });
           } else if (t.closest('[data-x=attach]')) {
             const ids = Array.from(w.querySelectorAll('[data-st-cand]:checked')).map(function (c) {
               return c.getAttribute('data-st-cand');
             });
             if (!ids.length) { UI.toast('请勾选目标', 'error'); return; }
-            Promise.all(ids.map(function (id) { return S.attachStage(g.id, id); })).then(function () {
-              close();
-              UI.toast('已挂接 ' + ids.length + ' 个目标', 'success');
-              render(root);
-            }).catch(function (err) { UI.toast('挂接失败：' + ((err && err.message) || err), 'error'); });
+            UI.confirmDialog('挂接为阶段', '所选目标的内容将并入「' + g.title + '」并转为观察阶段（原目标删除，内容不丢）').then(function (ok) {
+              if (!ok) return;
+              ids.reduce(function (p, id) {
+                return p.then(function () { return S.attachAsStage(g.id, id); });
+              }, Promise.resolve()).then(function () {
+                close();
+                UI.toast('已挂接 ' + ids.length + ' 个目标', 'success');
+                render(root);
+              }).catch(function (err) { UI.toast('挂接失败：' + ((err && err.message) || err), 'error'); });
+            });
           } else {
             const det = t.closest('[data-st-detach]');
             if (det) {
               const id = det.getAttribute('data-st-detach');
-              UI.confirmDialog('解除挂接', '解除后该阶段转为独立目标，累计进度折入本目标基值').then(function (ok) {
+              const subN2 = M.planSubStages(S.getDB(), id).length; // v1.3.2：级联提示
+              UI.confirmDialog('移除阶段', '移除后该观察窗口消失——进度与轨迹仍保留在母目标' + (subN2 ? '；连同 ' + subN2 + ' 个子阶段一并移除' : '')).then(function (ok) {
                 if (!ok) return;
-                S.detachStage(id).then(function () {
+                S.removeStage(id).then(function () {
                   close();
-                  UI.toast('已解除挂接', 'success');
+                  UI.toast('已移除阶段（内容保留在母目标）', 'success');
                   render(root);
-                }).catch(function (err) { UI.toast('解除失败：' + ((err && err.message) || err), 'error'); });
+                }).catch(function (err) { UI.toast('移除失败：' + ((err && err.message) || err), 'error'); });
               });
             }
           }
@@ -929,12 +1374,17 @@ window.PlansView = (function () {
     });
   }
 
-  /* ---------- 目标详情（五期）：点卡片打开——概览 + 合并轨迹 + 全部操作 ----------
-     轨迹不外显卡上；详情里含父+子合并轨迹（标注来源）、隐藏/删除、增删改操作入口 */
+  /* ---------- 目标详情（五期）：点卡片打开——概览 + 轨迹 + 全部操作 ----------
+     v1.3.1：内容全在母目标——轨迹=自身 log；阶段=观察窗列表（跳转/更新/移除）
+     改它注意：
+     - 轨迹=自身 + 全后代合并（六期：月轨迹也进年详情），操作键="目标id:条目下标" 复合键，
+       回写各自目标（resolveEntry 实时 findGoal）；隐藏条目默认不显示（showHidden 开关），删除只删轨迹不动进度
+     - 清单勾选（data-d-item）走 items 状态机：全勾自动完成、取消勾回退自动完成（手动完成不动）；
+       保存后 close→render→重开详情，保证弹窗与页面数据同步 */
   function openGoalDetail(root, g) {
     const db = S.getDB();
     const p = M.planProgress(db, g);
-    const kids = M.planChildren(db, g);
+    const stages = M.planTopStages(db, g.id); // v1.3.2：详情只显顶层阶段（子阶段在阶段卡/拆分管理里）
     const parent = g.parentId ? M.planParent(db, g) : null;
     const hab = g.habitId ? habitOf(db, g.habitId) : null;
     const catName = catNameOf(db, g.catId);
@@ -949,7 +1399,7 @@ window.PlansView = (function () {
       liveSources().forEach(function (x) {
         (x.log || []).forEach(function (l, i) { all.push({ l: l, gid: x.id, gtitle: x.title, idx: i }); });
       });
-      all.sort(function (a, b) { return String(b.l.t) > String(a.l.t) ? 1 : -1; });
+      all.sort(function (a, b) { return String(b.l.t) > String(a.l.t) ? 1 : (String(b.l.t) < String(a.l.t) ? -1 : 0); });
       return all;
     }
     function logRowText(e) {
@@ -977,20 +1427,28 @@ window.PlansView = (function () {
     const overview =
       '<div class="detail-sub">概览</div>' +
       '<div class="st-item" style="flex-wrap:wrap;gap:8px 16px">' +
-      '<span>进度 <strong>' + U.escapeHtml(p.text) + '</strong>' + (kids.length && p.base > 0 ? '（基值 ' + p.base + '）' : '') + '</span>' +
+      '<span>进度 <strong>' + U.escapeHtml(p.text) + '</strong>' + (g.mode === 'checkin' && p.base > 0 ? '（基值 ' + p.base + '）' : '') + '</span>' +
       (catName ? '<span class="tag">' + U.escapeHtml(catName) + '</span>' : '<span class="muted small">未分类</span>') +
       (hab ? '<span class="tag">' + UI.icon('flame', 11) + ' ' + U.escapeHtml(hab.name) + '</span>' : '') +
       (g.deadline ? '<span class="muted small">截止 ' + U.escapeHtml(g.deadline) + '</span>' : '') +
       '<span class="muted small">创建于 ' + (g.createdAt ? U.escapeHtml(fmtTs(g.createdAt)) : '—') + '</span>' +
-      (parent ? '<button type="button" class="tag tag-link" data-d-goto="' + U.escapeHtml(parent.id) + '">↑ ' + U.escapeHtml(parent.title) + '</button>' : '') +
+      (parent ? '<button type="button" class="tag tag-link pl-up-ic" data-d-goto="' + U.escapeHtml(parent.id) + '" title="回到母目标：' + U.escapeHtml(parent.title) + '" aria-label="回到母目标">' + UI.icon('corner-up-left', 12) + '</button>' : '') +
       '</div>' +
-      (kids.length
-        ? '<div class="pl-stages" style="margin:8px 0">' + kids.map(function (k) {
-          const kp = M.planProgress(S.getDB(), k);
-          return '<button type="button" class="pl-stage-chip' + (k.status === 'done' ? ' done' : '') + '" data-d-goto="' + U.escapeHtml(k.id) + '">' +
+      (stages.length
+        ? '<div class="pl-stages" style="margin:8px 0">' + stages.map(function (k) {
+          const kp = M.planStageProgress(S.getDB(), g, k);
+          return '<button type="button" class="pl-stage-chip' + (kp.target > 0 && kp.actual >= kp.target ? ' done' : '') + '" data-d-goto="' + U.escapeHtml(k.id) + '" title="' + U.escapeHtml((k.title || '') + ' ' + kp.text) + '">' +
             '<span class="pl-stage-k">' + U.escapeHtml(U.periodShort(k.period, k.periodKey)) + '</span>' +
             '<span class="pl-stage-bar"><span class="pl-stage-fill" style="width:' + Math.max(0, Math.min(100, kp.pct)) + '%"></span></span>' +
             '<span class="pl-stage-pct">' + Math.round(kp.pct) + '%</span></button>';
+        }).join('') + '</div>'
+        : '') +
+      // v1.3.2 逐项打卡：详情列全量清单可勾（完成项划掉）
+      ((g.mode === 'checklist' && (g.items || []).length)
+        ? '<div class="pl-items" style="margin:8px 0">' + g.items.map(function (it) {
+          return '<button type="button" class="pl-item' + (it.done ? ' done' : '') + '" data-d-item="' + U.escapeHtml(it.id) + '" title="' + (it.done ? '点击取消完成' : '点击标记完成') + '">' +
+            '<span class="pl-item-box">' + (it.done ? '☑' : '☐') + '</span>' +
+            '<span class="pl-item-name">' + U.escapeHtml(it.text) + '</span></button>';
         }).join('') + '</div>'
         : '');
     UI.modal({
@@ -1004,7 +1462,9 @@ window.PlansView = (function () {
         '<div class="flex1"></div>' +
         (done
           ? '<button type="button" class="btn btn-ghost" id="d-reopen">撤销完成</button>'
-          : '<button type="button" class="btn btn-primary" id="d-prog">' + (kids.length ? '调整基值' : '更新进度') + '</button>') +
+          : (g.mode === 'checklist'
+            ? '' // v1.3.2 逐项打卡：勾选清单即更新
+            : '<button type="button" class="btn btn-primary" id="d-prog">更新进度</button>')) +
         '<button type="button" class="btn btn-ghost" id="d-edit">编辑</button>' +
         '<button type="button" class="btn btn-primary" data-x="c">完成</button>',
       onMount: function (w, close) {
@@ -1054,17 +1514,40 @@ window.PlansView = (function () {
             });
           }
         });
-        // 详情内跳转：上级/阶段芯片
+        // 详情内跳转：上级（目标）/ 阶段（观察窗）芯片
         w.addEventListener('click', function (e) {
           const j = e.target.closest('[data-d-goto]');
           if (j) {
-            const kg = findGoal(j.getAttribute('data-d-goto'));
+            const id = j.getAttribute('data-d-goto');
+            const kg = findGoal(id) || findStage(id);
             if (kg) { close(); goto(kg.period, kg.periodKey); render(root); }
           }
         });
+        // v1.3.2 逐项打卡：详情内勾选清单项（保存后重开详情刷新 + 页面同步）
+        w.addEventListener('click', function (e) {
+          const it = e.target.closest('[data-d-item]');
+          if (!it) return;
+          const cur = findGoal(g.id) || g;
+          const iid = it.getAttribute('data-d-item');
+          const items = (cur.items || []).map(function (x) {
+            return x.id === iid ? Object.assign({}, x, { done: !x.done }) : x;
+          });
+          const rec = Object.assign({}, cur, { items: items, updatedAt: Date.now() });
+          const pp = M.planProgress(S.getDB(), rec);
+          if (M.planDone(pp)) {
+            if (rec.status === 'active') { rec.status = 'done'; rec.doneAt = Date.now(); }
+          } else if (rec.status === 'done' && rec.doneAt) {
+            rec.status = 'active'; rec.doneAt = 0;
+          }
+          S.savePlan(rec).then(function () {
+            close();
+            render(root);
+            setTimeout(function () { openGoalDetail(root, findGoal(g.id) || rec); }, 80);
+          }).catch(function (err) { UI.toast('保存失败：' + ((err && err.message) || err), 'error'); });
+        });
         const live = findGoal(g.id) || g;
         w.querySelector('#d-del').addEventListener('click', function () {
-          UI.confirmDialog('删除目标', '删除「' + live.title + '」？其进度轨迹一并删除；若有子阶段则转为独立目标').then(function (ok) {
+          UI.confirmDialog('删除目标', '删除「' + live.title + '」？其进度轨迹与全部阶段视图一并删除').then(function (ok) {
             if (!ok) return;
             S.removePlan(live.id).then(function () {
               close(); UI.toast('已删除', 'success'); render(root);

@@ -4,6 +4,9 @@
 用法：python build_exe.py
 产出：build-exe/lovelife-server.exe → 拷贝到项目根目录
 """
+# 发版顺序（见 release.py 头部）：release.py <ver> 先同步版本号 → 本脚本重建 exe →
+# 再跑一次 release.py 打包。直接跑本脚本 = 版本资源沿用 exe-version-info.txt 当前内容
+# （若版本号没先同步，exe 里嵌的还是旧版本号）。
 import os
 import shutil
 import subprocess
@@ -29,5 +32,7 @@ subprocess.run(cmd, check=True, cwd=ROOT)
 
 src = os.path.join(DIST, "lovelife-server.exe")
 dst = os.path.join(ROOT, "lovelife-server.exe")
+# 坑：lovelife-server.exe 若正被运行实例占着（服务在跑/窗口开着），Windows 文件锁会让
+# copy2 抛 PermissionError 且无友好提示——构建后拷贝前先退出正在运行的服务。
 shutil.copy2(src, dst)
 print("OK lovelife-server.exe -> %s (%.1f MB)" % (dst, os.path.getsize(dst) / 1048576))

@@ -1,5 +1,6 @@
 /* cutout.js — 一键抠图：优先 ONNX u2netp，回退为角落泛洪去底 */
 window.Cutout = (function () {
+  /* 模块态：init 只尝试一次（tried），失败永久走回退不重试；要加"重试"须同时理清 available/lastError 口径 */
   let session = null;
   let tried = false;
   let available = false;
@@ -44,6 +45,7 @@ window.Cutout = (function () {
     ctx.drawImage(sourceCanvas, 0, 0, size, size);
     const img = ctx.getImageData(0, 0, size, size).data;
     const input = new Float32Array(1 * 3 * size * size);
+    // ImageNet 均值/方差归一化（u2netp 训练口径）：换模型必须同步换这三组常量
     for (let i = 0, j = 0; i < img.length; i += 4, j++) {
       input[j] = (img[i] / 255 - 0.485) / 0.229;
       input[size * size + j] = (img[i + 1] / 255 - 0.456) / 0.224;
@@ -73,6 +75,7 @@ window.Cutout = (function () {
       ref.push([d[idx], d[idx + 1], d[idx + 2]]);
     });
     seeds.forEach(function (s) { stack.push(s); });
+    // ref=四个角的种子色各存一份；泛洪逐点与任一种子色匹配即算背景——底色渐变/角色不均时可能抠不干净
     while (stack.length) {
       const p = stack.pop();
       const x = p[0], y = p[1];
@@ -91,6 +94,7 @@ window.Cutout = (function () {
       stack.push([x + 1, y], [x - 1, y], [x, y + 1], [x, y - 1]);
     }
     // 边缘羽化：透明像素周围 1px 降低 alpha
+    // 注：上面这句「边缘羽化」是历史注释，当前实现并无羽化逻辑，putImageData 直出（勿按注释找实现）
     ctx.putImageData(img, 0, 0);
     return sourceCanvas;
   }
@@ -105,6 +109,7 @@ window.Cutout = (function () {
     const octx = out.getContext('2d');
     octx.drawImage(sourceCanvas, 0, 0);
     if (ok && session) {
+      // 主链路：模型就绪→u2net 蒙版 destination-in 合成；推理抛错/模型缺失→尾部 floodFillCutout 兜底
       try {
         const mask = await runModel(sourceCanvas);
         const size = 320;

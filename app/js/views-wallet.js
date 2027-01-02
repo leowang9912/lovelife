@@ -28,6 +28,8 @@ window.WalletView = (function () {
     const v = Number(n) || 0;
     return '¥' + v.toFixed(2).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
   }
+  // 金额显示统一口径：元、两位小数、千分位。金额入库恒为正数（doSave/导入都 Math.abs），
+  // 收支方向由 type 决定、正负号由调用方拼（转账显示 → 不带号）——改金额语义先看这三处约定
   function esc(t) { return U.escapeHtml(t == null ? '' : t); }
   function today() { return U.todayStr(); }
   function monthKey(d) { return (d || '').slice(0, 7); }
@@ -84,7 +86,6 @@ window.WalletView = (function () {
     return ((S.getDB().settings || {}).hiddenWcats || []).indexOf(id) >= 0;
   }
   function findCat(id) {
-    ['expense', 'income'].forEach(function () {});
     const kinds = ['expense', 'income'];
     for (let ki = 0; ki < kinds.length; ki++) {
       const list = catTree(kinds[ki]);
@@ -164,6 +165,7 @@ window.WalletView = (function () {
     return true;
   }
   function filteredBills() {
+    // 流水筛选唯一出口（列表/导出计数共用）：filters.date/month 精确筛选优先于 range 周期；
     let list = ((S.getDB().wallet || {}).bills || []).slice();
     if (filters.date) {
       list = list.filter(function (b) { return b.date === filters.date; });
@@ -290,6 +292,8 @@ window.WalletView = (function () {
 
   /* ---------- 流水账（统一风格的列表） ---------- */
   function renderBills(box) {
+    // 流水页主渲染：汇总卡（当前筛选范围的 支/收/结余）→ 筛选条 → 日期分组列表；
+    // 汇总口径：只累计 expense/income（取绝对值），transfer 不计入收支（只动账户余额）
     const db = S.getDB();
     if (!db) return; // 会话已停止（如删除当前账号）：防残留的防抖回调空指针
     const wallet = db.wallet;
@@ -613,6 +617,8 @@ window.WalletView = (function () {
 
   /* ---------- 记一笔（桌面式：金额输入框 + 分类图标网格，无数字键盘） ---------- */
   function openBillForm(bill) {
+    // 记一笔/编辑双态；金额恒存正数，方向由 type 决定；Enter=记一笔（IME 组词不拦）；
+    // 「记一笔并继续」保留分类/账户/日期、清金额备注；tplOutsideFn 的 document 监听由 onClose 摘除防泄漏
     const editing = !!bill;
     const wallet = S.getDB().wallet;
     let type = bill ? bill.type : 'expense';
@@ -928,6 +934,7 @@ window.WalletView = (function () {
         w.querySelector('[data-x=c]').addEventListener('click', close);
         let saving = false;
         async function doSave(keepOpen) {
+        // saving 标志防连点重复记账；catId/subCatId 归一：选子类时 catId=父级、subCatId=子级，只选一级时 subCatId=''
           if (saving) return;
           const amount = Math.abs(Number(amtInput.value) || 0);
           if (!amount) { UI.toast('请输入金额', 'error'); amtInput.focus(); return; }
@@ -1394,6 +1401,8 @@ window.WalletView = (function () {
   }
 
   function renderImportPreview(preview, out, filename) {
+    // 导入预览+判重+提交收口：判重口径「日期+类型+金额(容差 0.005)+备注规则」与服务端 build_import_plan 同步；
+    // 提交集合=勾选项（可含勾回的重复）+ 未预览尾批默认全收 − 转账账户缺失项；先 saveBills 再记批次（失败也留痕可整批撤销）
     const fmtName = {
       alipay_csv: '支付宝账单', wechat_csv: '微信支付账单', generic_csv: '通用/模板 CSV',
       app_json: '记账 App 备份', pasted_text: '粘贴文本', unknown: '未识别格式'
